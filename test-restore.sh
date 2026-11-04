@@ -61,15 +61,16 @@ PY
 if [[ ! -s "$work/includes.txt" ]]; then fail "nothing in snapshot ${SNAP:0:8} to sample (empty snapshot?)"; fi
 R restore "$SNAP" --target "$T" --include-file "$work/includes.txt" --verify >>"$LOG" 2>&1 \
   || fail "restic restore of ${SNAP:0:8} returned an error (see $LOG)"
-res=$(python3 - "$work/ls.jsonl" "$work/includes.txt" "$T" <<'PY'
+res=$(python3 - "$work/ls.jsonl" "$work/includes.txt" "$T" 2>>"$LOG" <<'PY'
 import json,sys,os,hashlib,re
-meta={}
+inc=[l.strip() for l in open(sys.argv[2]) if l.strip()]; T=sys.argv[3]
+def want(p): return any(p==i or p.startswith(i.rstrip("/")+"/") for i in inc)
+meta={}   # keep only sampled nodes: the full listing no longer fits in memory
 for l in open(sys.argv[1]):
     try: n=json.loads(l)
     except ValueError: continue
-    if n.get("struct_type")=="node" and n.get("type")=="file": meta[n["path"]]=n
-inc=[l.strip() for l in open(sys.argv[2]) if l.strip()]; T=sys.argv[3]
-def want(p): return any(p==i or p.startswith(i.rstrip("/")+"/") for i in inc)
+    if n.get("struct_type")=="node" and n.get("type")=="file" and want(n["path"]):
+        meta[n["path"]]={"size":n.get("size",0),"mtime":n["mtime"]}
 def h(p):
     d=hashlib.sha256()
     with open(p,"rb") as f:
