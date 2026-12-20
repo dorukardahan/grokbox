@@ -121,17 +121,17 @@ if [[ $DRY == 1 ]]; then
 # whose fresh copy succeeded; removing it first means a timeout/crash falls back to the live files.
 NO_FORGET_WHY=""
 rm -f "$GB_STATE/sqlite-staged.txt"
-timeout 900 python3 "$GB_DIR/sqlite-snapshot.py" "$GB_STAGING" "$GB_STATE/sqlite-staged.txt" "${SQLITE_GLOBS[@]}" 2>>"$LOG" \
-  || { alert "sqlite snapshot failed or timed out (see $LOG); databases without a fresh copy are backed up live; forget skipped"; NO_FORGET_WHY="sqlite snapshot failed"; date +%s > "$SQLITE_LATCH"; }
+timeout 900 python3 "$GB_DIR/sqlite-snapshot.py" "$GB_STAGING" "$GB_STATE/sqlite-staged.txt" "${SQLITE_GLOBS[@]}" 2>>"$(log_path)" \
+  || { alert "sqlite snapshot failed or timed out (see $(log_path)); databases without a fresh copy are backed up live; forget skipped"; NO_FORGET_WHY="sqlite snapshot failed"; date +%s > "$SQLITE_LATCH"; }
 BRAIN_ARGS=(); for d in "${BRAIN_AGENT_DIRS[@]}"; do BRAIN_ARGS+=(--agent-dir "$d"); done
 for r in "${BACKUP_ROOTS[@]}"; do BRAIN_ARGS+=(--root "$r"); done
 timeout 900 python3 "$GB_DIR/brain-export.py" "$GB_STAGING" --min-interval-min "$BRAIN_EXPORT_MIN_INTERVAL_MIN" \
-  --stores-glob "$STORES_GLOB" --staged-list "$GB_STATE/sqlite-staged.txt" --max-file-mb "$BRAIN_MAX_FILE_MB" "${BRAIN_ARGS[@]}" 2>>"$LOG" \
-  || alert "brain export failed (see $LOG); snapshot continues without a fresh export"
+  --stores-glob "$STORES_GLOB" --staged-list "$GB_STATE/sqlite-staged.txt" --max-file-mb "$BRAIN_MAX_FILE_MB" "${BRAIN_ARGS[@]}" 2>>"$(log_path)" \
+  || alert "brain export failed (see $(log_path)); snapshot continues without a fresh export"
 # tool inventory (installed CLIs, venv freezes) refreshed at most daily (hourly runs only)
 inv="$GB_STATE/rebuild-kit/inventory.txt"
 if [[ $MODE == auto ]] && [[ ! -f "$inv" || -n "$(find "$inv" -mmin +1440)" ]]; then
-  timeout 900 bash "$GB_DIR/rebuild-kit/inventory.sh" >/dev/null 2>>"$LOG" || log "WARN inventory refresh failed"; fi
+  timeout 900 bash "$GB_DIR/rebuild-kit/inventory.sh" >/dev/null 2>>"$(log_path)" || log "WARN inventory refresh failed"; fi
 
 exclude_args
 read -r F B N < <(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d["files"],d["bytes"],d["newest_mtime"])' "$cur")
@@ -145,12 +145,12 @@ for attempt in 1 2; do
   RESTIC_PROGRESS_FPS=0.01 R_TIMEOUT="$RESTIC_TIMEOUT_BACKUP" R backup --retry-lock "$LOCK_RETRY_WAIT" --json --host "$BACKUP_HOST" --one-file-system --compression auto "${PARENT[@]}" "${EXARGS[@]}" "${TAGS[@]}" \
     "${PATHS[@]}" >"$events" 2>&1 || rc=$?
   if [[ $attempt == 1 && $rc != 0 && $GB_UNLOCK_DONE == 0 ]] && restic_lock_error "$events"; then
-    cat "$events" >>"$LOG"
+    cat "$events" >>"$(log_path)"
     restic_unlock_once "backup ($MODE)"
   else break; fi
 done
 backup_locked=0; restic_lock_error "$events" && backup_locked=1
-python3 - "$events" >> "$LOG" <<'PYLOG'
+python3 - "$events" >> "$(log_path)" <<'PYLOG'
 import json, sys
 for line in open(sys.argv[1]):
     try:
@@ -186,7 +186,7 @@ PYTIME
 fi
 if [[ $rc != 0 && $rc != 3 ]]; then
   failure=""; [[ $backup_locked == 0 ]] || failure="; repository is locked"
-  alert "restic backup ($MODE) failed rc=$rc$failure (see $LOG)"; exit "$rc"
+  alert "restic backup ($MODE) failed rc=$rc$failure (see $(log_path))"; exit "$rc"
 fi
 if [[ $rc == 3 && "${summary[0]:-}" != warnings ]]; then
   RESULT=incomplete; date +%s > "$GB_STATE/last-partial"
@@ -200,7 +200,7 @@ promote_err=$(mktemp "$GB_STATE/promote-error.XXXXXX")
 tag_out=$(mktemp "$GB_STATE/promote-tag.XXXXXX")
 resolve_promotion() {
   snapshot_list "$promote_list" "$promote_err" --host "$BACKUP_HOST" --json || return 1
-  python3 - "$promote_list" "$backup_id" "$MODE" 2>>"$LOG" <<'PYPROMOTE'
+  python3 - "$promote_list" "$backup_id" "$MODE" 2>>"$(log_path)" <<'PYPROMOTE'
 import json,sys
 snaps=json.load(open(sys.argv[1])); anchor=sys.argv[2]; mode=sys.argv[3]
 def matches(value):
@@ -224,13 +224,13 @@ PYPROMOTE
 # the stale-only unlock, quietly. It spends the shared unlock budget but raises no alert: this is expected cleanup.
 clear_own_stale_lock() {
   local ids rc=0 out removed
-  ids=$(R_TIMEOUT="$RESTIC_TIMEOUT_META" R list locks --no-lock 2>>"$LOG") || rc=$?
+  ids=$(R_TIMEOUT="$RESTIC_TIMEOUT_META" R list locks --no-lock 2>>"$(log_path)") || rc=$?
   if (( rc != 0 )); then log "backup ($MODE): WARN could not list locks before promotion (rc=$rc); promotion tries anyway"; return 0; fi
   [[ -n "$ids" && $GB_UNLOCK_DONE == 0 ]] || return 0
   GB_UNLOCK_DONE=1
   out=$(mktemp "$GB_STATE/promote-unlock.XXXXXX")
   R unlock >"$out" 2>&1 || rc=$?
-  cat "$out" >>"$LOG"
+  cat "$out" >>"$(log_path)"
   removed=$(sed -n 's/^successfully removed \([0-9][0-9]*\) locks*.*/\1/p' "$out" | tail -1)
   rm -f "$out"
   if (( rc != 0 )); then log "backup ($MODE): WARN stale-lock cleanup before promotion failed rc=$rc; promotion tries anyway"
@@ -253,7 +253,7 @@ if [[ -n "$SNAPSHOT" ]]; then
     elif [[ $state != missing && $state != unverified ]]; then
       tag_rc=0
       R tag --retry-lock "$PROMOTE_LOCK_WAIT" --remove incomplete --add "$MODE" "$current_id" >"$tag_out" 2>&1 || tag_rc=$?
-      cat "$tag_out" >>"$LOG"
+      cat "$tag_out" >>"$(log_path)"
       if [[ $tag_rc == 0 ]]; then
         promotion_failure="snapshot could not be verified as promoted (restic tag reported success but the snapshot is still tagged incomplete or missing)"
         if resolved=$(resolve_promotion); then
@@ -299,9 +299,9 @@ elif [[ -e "$SQLITE_LATCH" ]]; then alert "forget skipped: SQLite staging failed
 elif [[ -e "$GB_STATE/CHECK_FAILED" ]]; then log "forget skipped: integrity check failure latch is set"
 elif [[ $FORGET == 1 && $MODE == auto ]]; then   # forget only; the actual prune happens daily in check.sh
   if prepare_retention; then
-    restic_retry_unlock RT forget --host "$BACKUP_HOST" --tag auto "${KEEP[@]}" >>"$LOG" 2>&1 || alert "forget (auto) failed"
-    restic_retry_unlock RT forget --host "$BACKUP_HOST" --tag quick "${KEEP_QUICK[@]}" >>"$LOG" 2>&1 || alert "forget (quick) failed"
-    restic_retry_unlock RT forget --host "$BACKUP_HOST" --tag incomplete --keep-within 7d >>"$LOG" 2>&1 || alert "forget (incomplete) failed"
+    restic_retry_unlock RT forget --host "$BACKUP_HOST" --tag auto "${KEEP[@]}" >>"$(log_path)" 2>&1 || alert "forget (auto) failed"
+    restic_retry_unlock RT forget --host "$BACKUP_HOST" --tag quick "${KEEP_QUICK[@]}" >>"$(log_path)" 2>&1 || alert "forget (quick) failed"
+    restic_retry_unlock RT forget --host "$BACKUP_HOST" --tag incomplete --keep-within 7d >>"$(log_path)" 2>&1 || alert "forget (incomplete) failed"
   else alert "forget skipped: incomplete snapshot tags could not be repaired"; fi
 fi
 exit 0

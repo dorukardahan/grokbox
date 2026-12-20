@@ -126,7 +126,7 @@ if ! is_rclone_repo; then log "report: not an rclone: repository, $NAME written 
 folder="${GB_FOLDER%/}"
 if [[ "$folder" != */* ]]; then log "report: GB_FOLDER '$GB_FOLDER' has no parent folder; $NAME not uploaded (it never goes inside the restic folder)"; exit 0; fi
 dest="$GB_REMOTE:${folder%/*}/$NAME"
-if RCL copyto "$OUT" "$dest" >>"$LOG" 2>&1; then
+if RCL copyto "$OUT" "$dest" >>"$(log_path)" 2>&1; then
   kv_write "$STATUS" "result=ok" "time=$(date +%s)" "stage=upload"
   log "report: $NAME uploaded to $dest"
 else
