@@ -75,7 +75,7 @@ if ! (cd "$GB_BIN" 2>/dev/null && [[ -x restic && -x rclone ]] && [[ "$(head -3 
   { echo "$WANT_HDR"; awk -v f="$rb" '$2==f' "$tmp/rs.sums"; awk -v f="$rz" '$2==f' "$tmp/rc.sums"; } > "$GB_BIN/VERSIONS"
   rm -rf "$tmp"; (cd "$GB_BIN" && sha256sum restic rclone > SHA256SUMS.local)
 fi
-log "restic: $("$GB_BIN/restic" version | cut -d' ' -f1-2)  rclone: $("$GB_BIN/rclone" version | head -1)"
+log "restic: $("$GB_BIN/restic" version | cut -d' ' -f1-2)  rclone: $("$GB_BIN/rclone" version | sed -n '1p')"
 
 mark_first_start
 # 2) repo password file (never printed, never overwritten)

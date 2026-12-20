@@ -83,7 +83,8 @@ python3 - "$SRV" "$RB_NAME" "$RZ_NAME" "$PINNED_RESTIC" "$PINNED_RCLONE" "$T_ARC
 import bz2, os, stat, sys, zipfile
 srv, rb_name, rz_name, vr, vc, arch = sys.argv[1:7]
 restic_sh = f"#!/usr/bin/env bash\necho 'restic {vr} compiled with go'\n".encode()
-rclone_sh = f"#!/usr/bin/env bash\necho 'rclone v{vc}'\n".encode()
+# More than a pipe buffer after the version line exposes early-closing readers.
+rclone_sh = f"#!/usr/bin/env bash\necho 'rclone v{vc}'\nexec seq 1 200000\n".encode()
 with bz2.open(os.path.join(srv, rb_name), "wb") as f:
     f.write(restic_sh)
 with zipfile.ZipFile(os.path.join(srv, rz_name), "w") as zf:
@@ -121,6 +122,8 @@ chmod +x "$TMP/fakebin/curl"
 run_ok "install.sh succeeds when archive matches both checksums.txt and upstream SHA256SUMS" \
   env PATH="$TMP/fakebin:$PATH" GB_CONFIG="$TMP/config-dl.env" GB_CHECKSUMS="$TMP/checksums.good" "$REPO_DIR/install.sh"
 check "installed restic and rclone in temp bin/" test -x "$TMP/bin-dl/restic" -a -x "$TMP/bin-dl/rclone"
+check "large rclone version output logs the first line without a SIGPIPE alert" bash -c \
+  'grep -q "rclone: rclone v$2$" "$1/last.out" && ! grep -qx 200000 "$1/last.out" && [[ ! -s "$1/state/ALERT" ]]' _ "$TMP" "$PINNED_RCLONE"
 
 # Reuse check: replace fake curl with one that always fails; second install.sh must reuse bin-dl without downloading
 cat > "$TMP/fakebin/curl" <<'EOF'
