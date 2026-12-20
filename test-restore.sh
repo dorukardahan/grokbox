@@ -13,11 +13,15 @@ WEEKLY=0; SNAP=""
 for a in "$@"; do case "$a" in --weekly) WEEKLY=1;; -h|--help) sed -n 2,10p "$0"; exit 0;; *) SNAP="$a";; esac; done
 MODE=$([[ $WEEKLY == 1 ]] && echo weekly || echo once)
 RESULT="$GB_STATE/test-restore.result"
-fail() {  # fail MESSAGE [files] [mismatches]: alert, record the failure, exit 6 (the trap removes the restore dir)
+fail() {  # fail MESSAGE [files] [mismatches]: record the failure, alert, exit 6
   trap - ERR
   [[ "$BASHPID" == "$$" ]] || exit 1   # inside a $(...) subshell: only fail the substitution; the caller's || reports it
-  alert "TEST RESTORE FAILED ($MODE): $1"
-  kv_write "$RESULT" "result=failed" "time=$(date +%s)" "files=${2:-0}" "mismatches=${3:-0}" "snapshot=${SNAP:0:8}"
+  local fields=("result=failed" "time=$(date +%s)" "files=${2:-0}" "mismatches=${3:-0}" "snapshot=${SNAP:0:8}")
+  if ! kv_write "$RESULT" "${fields[@]}"; then
+    # No room for an atomic replacement? Try to reuse the stale result before logging.
+    if [[ -f "$RESULT" && ! -L "$RESULT" ]]; then printf '%s\n' "${fields[@]}" > "$RESULT" || true; fi
+  fi
+  alert "TEST RESTORE FAILED ($MODE): $1" || true
   exit 6; }
 # Every failure, including setup steps and restic calls that fail or time out, ends in fail(): a stale
 # result=ok must never outlive a failed attempt. (Lock contention below is not a failure: exit 75.)
@@ -34,8 +38,16 @@ if [[ -z "$SNAP" ]]; then
   [[ -n "$SNAP" ]] || { log "test-restore: no hourly snapshot yet; nothing to test"; exit 0; }
 fi
 mkdir -p "$RESTORE_BASE"
-T="$RESTORE_BASE/restore-test-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$T"; chmod 700 "$T"   # private: restored data may be sensitive
-work=$(mktemp -d); chmod 700 "$work"; trap 'rm -rf "$work" "$T"' EXIT
+T="$RESTORE_BASE/restore-test-$(date +%Y%m%d-%H%M%S)"
+mkdir -m 700 "$T"   # only clean up a private directory created by this run
+cleanup_dirs=("$T")
+cleanup() {
+  trap - ERR   # cleanup must never change the verification result
+  chmod -R u+w -- "${cleanup_dirs[@]}" || true
+  rm -rf -- "${cleanup_dirs[@]}" || true
+}
+trap cleanup EXIT
+work=$(mktemp -d); cleanup_dirs+=("$work")
 log "test-restore ($MODE): snapshot ${SNAP:0:8} -> $T"
 # full listing of the snapshot (JSON lines) -> critical paths + random small files
 R ls --no-lock --json "$SNAP" > "$work/ls.jsonl" 2>>"$LOG" \
@@ -100,5 +112,5 @@ read -r ok files mism < <(python3 -c 'import json,sys;c=json.loads(sys.argv[1]);
 if [[ $ok == 1 ]]; then
   date +%s > "$GB_STATE/last-test-restore"
   kv_write "$RESULT" "result=ok" "time=$(date +%s)" "files=$files" "mismatches=0" "snapshot=${SNAP:0:8}"
-  log "test restore OK ($MODE, $files files verified; restore dir removed)"
+  log "test restore OK ($MODE, $files files verified)"
 else fail "${SNAP:0:8}: $summary (details: state/test-restore-result.txt)" "$files" "$mism"; fi

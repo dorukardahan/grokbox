@@ -650,9 +650,12 @@ rm -f "$TMP/state/first-start"
 
 step "backup + weekly test restore (critical files, sha256 compare, result file, lock, failures)"
 rs init >/dev/null 2>&1
+# This subtree is always sampled via TEST_RESTORE_PATHS, even with random files disabled.
+chmod 0444 "$SRC/agent-data/memory/notes.md"
+chmod 0555 "$SRC/agent-data/memory"
 run_ok "backup.sh (auto)" "$REPO_DIR/backup.sh"
 check "1 snapshot" test "$(nsnap)" = 1
-run_ok "test-restore.sh --weekly" "$REPO_DIR/test-restore.sh" --weekly
+run_ok "test-restore.sh --weekly with a 0444 file in a 0555 directory" "$REPO_DIR/test-restore.sh" --weekly
 tr="$TMP/state/test-restore.result"
 kv() { bash -c 'source "$1/lib.sh"; kv_get "$2" "$3"' _ "$REPO_DIR" "$1" "$2"; }
 nf=$(kv "$tr" files)
@@ -660,6 +663,9 @@ check "test-restore.result: result=ok, files>0, mismatches=0" test "$(kv "$tr" r
 check "with TEST_RESTORE_RANDOM_FILES=0 only critical files were sampled: config + agent-data + staging ($nf files)" test "$nf" -ge 4
 check "result file says weekly" grep -q '(weekly)' "$TMP/state/test-restore-result.txt"
 check "last-test-restore written, restore dir removed" test -s "$TMP/state/last-test-restore" -a -z "$(find "$TMP/restore" -maxdepth 1 -name 'restore-test-*' 2>/dev/null)"
+bad_rm=$(mkcfg cleanup-error 'rm() { command rm "$@"; return 1; }')
+run_ok "an EXIT cleanup error cannot fail a verified restore" env GB_CONFIG="$bad_rm" "$REPO_DIR/test-restore.sh" --weekly
+check "cleanup error leaves result=ok and raises no failure alert" all test "$(kv "$tr" result)" = ok --and-- test ! -s "$TMP/state/ALERT"
 python3 - "$SRC/agent-data/critical.txt" <<'PY'
 import os,sys
 p=sys.argv[1]; st=os.stat(p); d=open(p,"rb").read()
@@ -695,6 +701,19 @@ mkdir -p "$TMP/no-such-dir"; chmod 000 "$TMP/no-such-dir"
 rc=0; GB_CONFIG="$ro" "$REPO_DIR/test-restore.sh" --weekly >/dev/null 2>&1 || rc=$?
 chmod 700 "$TMP/no-such-dir"
 check "a setup failure (restore dir cannot be created) also ends in result=failed, exit 6, alert" all test "$rc" = 6 --and-- test "$(kv "$tr" result)" = failed --and-- grep -q 'TEST RESTORE FAILED (weekly): unexpected failure' "$TMP/state/ALERT"
+"$REPO_DIR/status.sh" --ack >/dev/null 2>&1
+# Make both the initial log and the ERR handler's alert log fail, even as root.
+bad_log=$(mkcfg bad-log "GB_LOGS=$TMP/bad-logs" 'mkdir -p "$GB_LOGS/backup-$(date +%Y-%m).log"')
+printf 'result=ok\ntime=1\n' > "$tr"
+rc=0; GB_CONFIG="$bad_log" "$REPO_DIR/test-restore.sh" latest >/dev/null 2>&1 || rc=$?
+check "log and alert writes fail -> ERR trap replaces stale ok, exit 6" all test "$rc" = 6 --and-- test "$(kv "$tr" result)" = failed
+# Simulate no space for kv_write's new temp file while the old result is writable.
+echo 'mkdir "$GB_STATE/test-restore.result.tmp.$$"' >> "$fr"
+echo "ALERT_HOOK='grep ^result= $tr > $TMP/hook-result; exit 1'" >> "$fr"
+printf 'result=ok\ntime=1\n' > "$tr"
+rc=0; FAKE_RESTIC_FAIL=restore GB_CONFIG="$fr" "$REPO_DIR/test-restore.sh" latest >/dev/null 2>&1 || rc=$?
+check "restore failure with blocked result temp file still replaces stale ok" all test "$rc" = 6 --and-- test "$(kv "$tr" result)" = failed --and-- grep -q 'restic restore of latest returned an error' "$TMP/state/ALERT"
+check "the failing alert hook already sees result=failed" grep -qx 'result=failed' "$TMP/hook-result"
 "$REPO_DIR/status.sh" --ack >/dev/null 2>&1; run_ok "ok run at the end" "$REPO_DIR/test-restore.sh" --weekly
 
 step "report.sh: local report, Drive upload via fake rclone, failure visibility, no ids, zero values, locking"
