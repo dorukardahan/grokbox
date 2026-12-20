@@ -38,8 +38,10 @@ export DELETED_BOTS_FILE
 [[ -v RETIRED_BOTS ]] || RETIRED_BOTS=()
 export TZ
 umask 077   # state, logs, staging and restored scratch data are private by default
-mkdir -p "$GB_STATE" "$GB_LOGS" "$GB_STAGING" "$RESTIC_CACHE_DIR"
-chmod 700 "$GB_STATE" "$GB_LOGS" "$GB_STAGING" 2>/dev/null || true
+if [[ ${GB_READ_ONLY:-0} != 1 ]]; then
+  mkdir -p "$GB_STATE" "$GB_LOGS" "$GB_STAGING" "$RESTIC_CACHE_DIR"
+  chmod 700 "$GB_STATE" "$GB_LOGS" "$GB_STAGING" 2>/dev/null || true
+fi
 # Only advance the last default path. A caller may have assigned its own LOG.
 refresh_log() {
   [[ "${LOG:-}" == "${_default_log:-}" ]] || return 0

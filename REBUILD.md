@@ -13,10 +13,11 @@ directory (default `/workspace/grokbox`).
 3. `./status.sh` - check the last snapshot time and any `!!` ALERT banner (`./status.sh --ack` once handled).
 4. If the stale-computer guard tripped, `state/GUARD_TRIPPED` blocks forget/prune. Review `./status.sh` and compare the live box
    with `./restore.sh ls <snapshot>` using the baseline ID in the alert (or `latest` if unknown). Only if the owner confirms
-   the change was intentional, run `./backup.sh --force "<reason>" --no-forget` to skip retention for this run.
+   the change was intentional, preview `./backup.sh --dry-run --rebaseline --reason "<reason>" --baseline <snapshot>`.
+   Omit `--baseline <snapshot>` if the ID is unknown. Remove `--dry-run` to record a new hourly baseline and skip retention for this run.
 
 ## 2. Files missing, or the box rolled back to an old copy
-1. Do **not** run `backup.sh --force` (it would record the damaged state as the newest snapshot).
+1. Do **not** run `backup.sh --rebaseline` or `backup.sh --force` (either would record the damaged state as the newest snapshot).
 2. `./restore.sh list` - pick the last good snapshot.
 3. `./restore.sh <id> --missing-only /path/you/lost` - restores into `/workspace/restore-<date>-<id>/`,
    then offers to copy back ONLY files that are missing live. Existing files are never overwritten. Or just copy by hand from the restore directory.
