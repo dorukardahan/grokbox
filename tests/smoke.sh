@@ -122,6 +122,37 @@ step "init"
 run_ok "install.sh --init" "$REPO_DIR/install.sh" --init
 check "repo created" test -f "$REPO/config"
 
+step "disk preflight (simulate independent filesystems before the first snapshot)"
+mkdir -p "$TMP/disk-bin"
+cat > "$TMP/disk-bin/df" <<'DF'
+#!/usr/bin/env bash
+mb=8192
+if [[ "${!#}" == "$LOW_PATH" ]]; then mb=2200; fi
+printf 'Available\n%s\n' "$(( mb * 1024 ))"
+DF
+chmod +x "$TMP/disk-bin/df"
+{ cat "$GB_CONFIG"; echo 'MIN_FREE_DISK_MB=3000'; } > "$TMP/disk.env"
+for job in backup test-restore; do
+  if [[ $job == backup ]]; then paths=(state staging cache); expected=8
+  else paths=(state restore); expected=6; fi
+  for path in "${paths[@]}"; do
+    echo result=ok > "$TMP/state/test-restore.result"
+    rc=0
+    PATH="$TMP/disk-bin:$PATH" LOW_PATH="$TMP/$path" GB_CONFIG="$TMP/disk.env" \
+      "$REPO_DIR/$job.sh" > "$TMP/preflight.out" 2>&1 || rc=$?
+    check "$job: low space on $path fails early" test "$rc" = "$expected"
+    check "$job: alert names $path and both amounts" grep -qF "low disk space at $TMP/$path: 2200 MiB available, 3000 MiB required" "$TMP/state/ALERT"
+    if [[ $job == test-restore ]]; then
+      check "low space on $path replaces the last ok result" grep -qx result=failed "$TMP/state/test-restore.result"
+    fi
+    "$REPO_DIR/status.sh" --ack >/dev/null 2>&1
+  done
+done
+check "no manifest or staging before disk checks pass" not test -e "$TMP/state/manifest-auto.json" -o -e "$TMP/staging/brain"
+check "neither job called restic on low space" not grep -Eq 'restic call: caller=(backup|test-restore)\.sh:' "$TMP"/logs/backup-*.log
+echo 'MIN_FREE_DISK_MB=0' >> "$TMP/disk.env"
+run_ok "zero disables the disk check" env PATH="$TMP/disk-bin:$PATH" LOW_PATH="$TMP/state" GB_CONFIG="$TMP/disk.env" "$REPO_DIR/backup.sh" --dry-run
+
 step "dry run + first hourly backup"
 run_ok "backup.sh --dry-run" "$REPO_DIR/backup.sh" --dry-run
 check "dry run left no shared manifest/exclude state" not test -e "$TMP/state/manifest-auto.json" -o -e "$TMP/state/excludes.combined"
@@ -176,6 +207,20 @@ check "no new snapshot" test "$(nsnap)" = "$before"
 check "status.sh --local shows the alert + ATTENTION NEEDED" grep -q 'ATTENTION NEEDED' "$TMP/status.out"
 check "guard tripped -> latch state/GUARD_TRIPPED written" test -s "$TMP/state/GUARD_TRIPPED"
 check "status.sh shows the latch" grep -q 'STALE GUARD LATCH' "$TMP/status.out"
+read -r baseline stamp < <(rs snapshots --tag auto --json | python3 -c 'import json,sys;s=max(json.load(sys.stdin),key=lambda x:x["time"]);print(s["short_id"],s["time"])')
+check "alert names the stale guard" grep -qF 'STALE-COMPUTER GUARD tripped' "$TMP/state/ALERT"
+for record in ALERT GUARD_TRIPPED; do
+  check "$record identifies the baseline hourly snapshot" grep -qF "baseline snapshot $baseline at $stamp" "$TMP/state/$record"
+  check "$record shows file counts and drop" grep -Eq 'files [0-9]+ -> [0-9]+ \(down [0-9.]+%\)' "$TMP/state/$record"
+  check "$record shows byte counts, readable sizes and drop" grep -Eq 'bytes [0-9]+ \([0-9.]+ KiB\) -> [0-9]+ \([0-9.]+ KiB\) \(down [0-9.]+%\)' "$TMP/state/$record"
+  check "$record points to the baseline for comparison" grep -qF "./restore.sh ls $baseline" "$TMP/state/$record"
+  check "$record gives the safe override command" grep -qF './backup.sh --force "<reason>" --no-forget' "$TMP/state/$record"
+done
+first_trip=$(cut -d' ' -f1 "$TMP/state/GUARD_TRIPPED")
+sleep 1
+rc=0; "$REPO_DIR/backup.sh" --quick >/dev/null 2>&1 || rc=$?
+check "quick trip also exits 4" test "$rc" = 4
+check "repeated trip retains the first timestamp and updates mode" grep -q "^$first_trip quick " "$TMP/state/GUARD_TRIPPED"
 "$REPO_DIR/check.sh" >/dev/null 2>&1 || true
 check "check.sh skipped forget/prune while latched" grep -q 'forget/prune SKIPPED' "$TMP/logs/alerts.log"
 rc=0; "$REPO_DIR/backup.sh" --force "smoke test: intentional" >/dev/null 2>&1 || rc=$?

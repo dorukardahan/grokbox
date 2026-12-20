@@ -13,6 +13,7 @@
 #   after hourly / check / test restore                  report.sh (latest-backup-report.txt -> Drive), expected-bots.sh
 #   hourly   from minute WATCHDOG_AT_MIN                 watchdog: ALERT if the last HOURLY success (or, before the first one,
 #                                                        the scheduler's first start) is >= ALERT_NO_SUCCESS_HOURS old
+#                                                        plus one reminder each at 24h, 72h and 7d
 # Jobs run one at a time in the foreground of this loop. `touch state/PAUSE` pauses new jobs.
 # If scheduler.sh, lib.sh or the config file change (and still parse), the loop re-execs itself between jobs.
 source "$(dirname "$0")/lib.sh"
@@ -29,6 +30,22 @@ mark_first_start
 log "scheduler started pid $$ (quick every ${QUICK_EVERY_MIN}m)"
 RC=0; run(){ RC=0; "$@" 8>&- || RC=$?; (( RC == 0 )) || log "scheduler: $(basename "$1") ${2:-} exited rc=$RC"; return 0; }
 get(){ cat "$GB_STATE/$1" 2>/dev/null || echo 0; }
+outage_reminder() {
+  local ref="$1" age="$2" what="$3" state="$GB_STATE/sched-outage" sent=0 tier label
+  if [[ -s "$state" ]]; then
+    if [[ "$(kv_epoch "$state" ref)" == "$ref" ]]; then sent=$(kv_num "$state" tier)
+    else rm -f "$state"; fi   # a successful hourly snapshot starts a new clock
+  fi
+  # Catch up only the highest due tier after downtime. The words distinguish
+  # tiers under alert normalization, and the outage ID distinguishes recoveries.
+  if (( age >= 168 )); then tier=168; label="one week (7d, 168h)"
+  elif (( age >= 72 )); then tier=72; label="three days (72h)"
+  elif (( age >= 24 )); then tier=24; label="one day (24h)"
+  else return 0; fi
+  (( tier > sent )) || return 0
+  alert "HOURLY snapshot outage reminder: $label reached, ${age}h without a successful snapshot ($what, outage-$ref). Run ./status.sh"
+  kv_write "$state" "ref=$ref" "tier=$tier"
+}
 while true; do
   date +%s > "$GB_STATE/scheduler.heartbeat"   # dead-man file: status.sh flags a loop that stopped ticking
   sleep $(( 60 - $(date +%-S) )) 8>&-
@@ -71,8 +88,10 @@ while true; do
   fi
   if (( m >= WATCHDOG_AT_MIN )) && [[ -s "$GB_STATE/last-success" || -s "$GB_STATE/first-start" ]] && [[ "$(get sched-watchdog)" != "$hour" ]]; then
     echo "$hour" > "$GB_STATE/sched-watchdog"
-    if [[ -s "$GB_STATE/last-success" ]]; then ref=$(get last-success); what="last: $(date -d "@$ref" '+%F %H:%M')"
-    else ref=$(get first-start); what="none since the scheduler first started"; fi
+    ref=$(epoch_file "$GB_STATE/last-success")
+    if [[ -n "$ref" ]]; then what="last: $(date -d "@$ref" '+%F %H:%M')"
+    else ref=$(epoch_file "$GB_STATE/first-start"); what="none since the scheduler first started"; fi
+    [[ -n "$ref" ]] || continue
     age_h=$(( ( $(date +%s) - ref ) / 3600 ))
     if (( age_h >= ALERT_NO_SUCCESS_HOURS )); then
       if ! lock_busy; then
@@ -83,5 +102,6 @@ while true; do
         else log "watchdog: last hourly success ${age_h}h ago but a backup is running now"; fi
       fi
     fi
+    outage_reminder "$ref" "$age_h" "$what"
   fi
 done

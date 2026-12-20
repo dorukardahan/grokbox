@@ -1302,6 +1302,7 @@ wd_case() {   # NAME HOURS_BEFORE_FIRST_TICK|none TICK...: hourly backup always 
   for tick in "$@"; do /usr/bin/date -u -d "$tick" +%s; done > "$SC_STATE/ticks"
   [[ "$age" == none ]] || echo $(( $(head -1 "$SC_STATE/ticks") - age * 3600 )) > "$SC_STATE/last-success"
   cfg=$(mkcfg "sched-wd-$name" "GB_DIR=$SC" "GB_BIN=$SC/clockbin" "GB_STATE=$SC_STATE" "HOURLY_AT_MIN=${WD_HOURLY_MIN:-0}" QUICK_EVERY_MIN=0 WATCHDOG_AT_MIN=0 ALERT_NO_SUCCESS_HOURS=3 'DAILY_CHECK_AT="23:59"' TEST_RESTORE_WEEKDAY=3 'TEST_RESTORE_AT="02:20"')
+  echo "ALERT_DEDUPE_HOURS=${WD_DEDUPE_HOURS:-24}" >> "$cfg"
   PATH="$SC/clockbin:$PATH" GB_CONFIG="$cfg" timeout -k 1 5 "$SC/scheduler.sh" > "$SC_STATE/output" 2>&1 || rc=$?
   check "watchdog $name: scheduler completed the controlled ticks" test "$rc" = 143
   check "watchdog $name: the hourly backup was attempted and failed" test -s "$SC_STATE/backup-calls"
@@ -1317,6 +1318,30 @@ check "no success since the scheduler first started: alarm counts from the first
 WD_HOURLY_MIN=17 wd_case rollover 2 '2000-01-31 22:30' '2000-02-01 00:00'
 check "first watchdog alert after midnight names the new month" grep -Fq "check $TMP/logs/backup-2000-02.log" "$SC_STATE/ALERT"
 check "watchdog writes the alert in the new month" grep -q "no successful HOURLY snapshot" "$TMP/logs/backup-2000-02.log"
+
+step "watchdog outage reminders survive restarts and reset after recovery"
+# A long dedupe window exposes collisions between tiers and between outages.
+# Reuse the fixture on restart, giving each scheduler its own tick sequence.
+WD_DEDUPE_HOURS=720 wd_case outage 23 '2000-01-10 00:00' '2000-01-10 01:00' '2000-01-10 02:00' \
+  '2000-01-12 00:00' '2000-01-12 01:00' '2000-01-12 02:00' \
+  '2000-01-16 00:00' '2000-01-16 01:00' '2000-01-16 02:00'
+reminders() { grep -F 'HOURLY snapshot outage reminder' "$SC_STATE/ALERT" || true; }
+check "one reminder at each boundary, alongside the ordinary alert" all \
+  test "$(wc -l < "$SC_STATE/ALERT")" = 4 --and-- \
+  grep -q 'no successful HOURLY snapshot for 23h' "$SC_STATE/ALERT"
+for tier in 'one day (24h) reached, 24h' 'three days (72h) reached, 72h' 'one week (7d, 168h) reached, 168h'; do
+  check "exactly one reminder: $tier" test "$(reminders | grep -cF "$tier")" = 1
+done
+echo 0 > "$SC_STATE/step"
+WD_DEDUPE_HOURS=0 wd_case outage 192 '2000-01-17 01:00' '2000-01-17 02:00'
+check "restart with dedupe off does not resend an outage tier" test "$(reminders | wc -l)" = 3
+echo 0 > "$SC_STATE/step"
+WD_DEDUPE_HOURS=720 wd_case outage 0 '2000-01-18 01:00' '2000-01-19 00:00' '2000-01-19 01:00' '2000-01-19 02:00'
+check "new success resets reminders even inside the dedupe window" all \
+  test "$(reminders | wc -l)" = 4 --and-- grep -qF 'one day (24h) reached, 24h' <<< "$(reminders | tail -1)"
+wd_case first-outage none '2000-01-12 02:00' '2000-01-12 03:00'
+check "before first success, catch up only the most urgent tier" all \
+  test "$(reminders | wc -l)" = 1 --and-- grep -q 'three days (72h).*none since the scheduler first started' <<< "$(reminders)"
 unset SC_STATE
 printf '#!/usr/bin/env bash\nset -Eeuo pipefail\ndate +%%s > "$SC_STATE/last-success"\n' > "$SC/backup.sh"; chmod +x "$SC/backup.sh"
 
