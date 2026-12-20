@@ -108,18 +108,24 @@ zone (e.g. `Europe/Berlin`) so the slots and log times match your day.
 | once, after the first hourly | `test-restore.sh` (real restore of a sample + checksum verify, then deleted) | | |
 | weekly, Sunday 02:20 | `test-restore.sh --weekly` (critical files + sample, SHA-256 compare with live files); first hourly's successful test covers the current slot, then next due weekday/time; `TEST_RESTORE_WEEKDAY` / `TEST_RESTORE_AT` | | |
 | daily 04:40 | `check.sh`: forget by tag, `restic check --read-data-subset 5%`, then prune; on day 1 of a month also a test restore | | |
-| hourly :50 | watchdog: ALERT if no successful hourly snapshot for 3 h | | |
+| hourly :50 | Watchdog alerts after 3 h without a successful hourly snapshot and sends reminders at 24 h, 72 h and 7 days | | |
 
 The two tags are forgotten separately, so quick snapshots never disturb the long-term chain. One lock
 (`state/backup.lock`) serialises jobs: a quick never starts while another job runs; the hourly waits up to 20 min.
 Slots are *due*-based: if the box was busy or off, the job catches up. `touch state/PAUSE` pauses the scheduler.
+The watchdog counts from the last successful hourly snapshot or, before the first one, from first start.
+It sends each reminder once per outage, even across restarts. If several reminders are overdue, it sends only the most urgent one.
 
 ## Protections
 - **Stale-computer guard** (a heuristic, not a guarantee): aborts (exit 4, `state/ALERT`, nothing uploaded) if the file count or bytes
   dropped by more than 20 % vs the last good hourly snapshot, or the newest file mtime is 6 h older. It catches a box that came back
-  empty or old; a smaller or subtler rollback can pass. `backup.sh --force "reason"` overrides once (only after a human compared with
-  `restore.sh ls latest`). A trip also sets the latch `state/GUARD_TRIPPED`: while it exists no forget/prune runs (backup, `check.sh`);
-  only a successful hourly backup (including `--force`) clears it. `status.sh` shows it.
+  empty or old. A smaller rollback can pass. Compare the live box with the baseline identified in the alert using
+  `./restore.sh ls <snapshot>` and review `./status.sh`. Only if the owner confirms the change was intentional,
+  use `./backup.sh --force "<reason>" --no-forget` to override once and skip retention for that run.
+  The latch `state/GUARD_TRIPPED` keeps the first trip time and blocks forget/prune until a successful hourly backup.
+- **Free disk space** must meet `MIN_FREE_DISK_MB` (4096 MiB by default) on each filesystem used for state, staging
+  and restic cache before backup, or state and `RESTORE_BASE` before a test restore. Low space stops the job before
+  restic runs. Backup exits 8 and test restore records a failure and exits 6. Set the floor to 0 to disable this check.
 - **Incomplete snapshots**: snapshots start tagged `incomplete` and gain `auto`/`quick` only on completion. Incomplete runs alert and exit 6 without updating the good baseline; their snapshots are excluded from complete-snapshot retention and kept separately for 7 days. Repeated identical unreadable regular-file permission errors complete with warnings in the log; new error sets alert again.
 - **SQLite staging failures** (failed/timed-out copy): alert; databases without a fresh copy are backed up live instead of being excluded, and forget is skipped for that run.
 - **Uptime + hydration guards**: no backup in the first 15 minutes after boot, or while the platform's hydration log says files are still being copied in.

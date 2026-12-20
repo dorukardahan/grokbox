@@ -11,8 +11,9 @@ directory (default `/workspace/grokbox`).
    run `./install.sh --schedule` every day, so this happens automatically within a day.
    If the `RESTIC_BACKUP_PASSWORD` box secret exists and `secrets/restic-pass` is missing, `install.sh` recreates the file.
 3. `./status.sh` - check the last snapshot time and any `!!` ALERT banner (`./status.sh --ack` once handled).
-4. If the stale-computer guard tripped (alert says STALE-COMPUTER GUARD; `state/GUARD_TRIPPED` blocks forget/prune): do not force. Compare
-   `./restore.sh ls latest` with the live box. Only if the current state really is the truth, a human may run `./backup.sh --force "why"`.
+4. If the stale-computer guard tripped, `state/GUARD_TRIPPED` blocks forget/prune. Review `./status.sh` and compare the live box
+   with `./restore.sh ls <snapshot>` using the baseline ID in the alert (or `latest` if unknown). Only if the owner confirms
+   the change was intentional, run `./backup.sh --force "<reason>" --no-forget` to skip retention for this run.
 
 ## 2. Files missing, or the box rolled back to an old copy
 1. Do **not** run `backup.sh --force` (it would record the damaged state as the newest snapshot).

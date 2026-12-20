@@ -16,6 +16,7 @@ source "$GB_CONFIG"
 : "${RCLONE_NET_ARGS=--contimeout 30s --timeout 2m --low-level-retries 5}"
 : "${LOCK_ALERT_HOURS:=13}" "${HEARTBEAT_MAX_MIN:=90}" "${PRUNE_USE_TRASH:=1}"
 : "${QUOTA_ALERT_PCT:=90}" "${LOG_RETENTION_DAYS:=0}" "${RESTORE_LOCK_WAIT:=600}"
+: "${MIN_FREE_DISK_MB:=4096}"
 : "${ALERT_HOOK:=}" "${ALERT_HOOK_TIMEOUT:=60}" "${ALERT_DEDUPE_HOURS:=24}" "${DRIVE_REPORT:=1}"
 : "${ALERT_NTFY_URL:=}" "${ALERT_WEBHOOK_URL:=}" "${ALERT_CHANNEL_REQUIRED:=1}"
 : "${EXPORT_MISSED_HOURS:=26}"
@@ -202,6 +203,26 @@ epoch_ok() { local v; v=$(num_ok "${1:-}"); [[ -n "$v" ]] && (( v > 0 && v < 858
 kv_num() { num_ok "$(kv_get "$1" "$2")"; }                                    # kv_num FILE KEY
 kv_epoch() { epoch_ok "$(kv_get "$1" "$2")"; }                                # kv_epoch FILE KEY
 epoch_file() { epoch_ok "$(head -c 32 "$1" 2>/dev/null | tr -d '[:space:]\000')"; }   # epoch_file FILE (one timestamp)
+# Print one diagnostic for the caller's alert or failure handler. Check each path
+# separately because staging, cache and restore targets can be on different mounts.
+disk_preflight() {
+  local floor path available
+  floor=$(num_ok "$MIN_FREE_DISK_MB")
+  [[ -n "$floor" ]] || { echo "invalid MIN_FREE_DISK_MB (expected a nonnegative integer)"; return 1; }
+  (( floor > 0 )) || return 0
+  for path in "$@"; do
+    # Round down to whole MiB so even a small shortfall is caught.
+    if ! available=$(df -k --output=avail -- "$path" 2>/dev/null | awk 'NR==2 {print $1}') ||
+       [[ ! "$available" =~ ^[0-9]{1,18}$ ]]; then
+      echo "cannot determine free disk space at $path (need $floor MiB)"; return 1
+    fi
+    available=$(( 10#$available / 1024 ))
+    if (( available < floor )); then
+      echo "low disk space at $path: $available MiB available, $floor MiB required (MIN_FREE_DISK_MB)"
+      return 1
+    fi
+  done
+}
 # Diagnostics share the same validated lock-skip record and quick-chain age limit.
 skipped_backup() {
   local success

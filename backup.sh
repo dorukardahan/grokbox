@@ -6,7 +6,7 @@
 # Flags: --dry-run (no upload, no lock), --force "reason" (bypass stale guard once), --no-forget,
 #        --wait SECONDS (hourly only: wait for a running quick snapshot to finish, default 0)
 # Exit codes: 0 ok/skipped, 3 missing credentials, 4 stale-computer guard tripped, 6 incomplete snapshot
-# (kept, alert raised, no baseline/last-success update, no forget), 7 repo unreachable.
+# (kept, alert raised, no baseline/last-success update, no forget), 7 repo unreachable, 8 disk preflight failed.
 source "$(dirname "$0")/lib.sh"
 DRY=0; FORCE=""; FORGET=1; MODE=auto; WAIT=0; WAIT_REQUESTED=0
 while [[ $# -gt 0 ]]; do case "$1" in
@@ -49,6 +49,11 @@ mapfile -t PATHS < <(backup_paths "${ROOTS[@]}")
 
 # --- guard 0: box just booted / still hydrating files from storage -> skip quietly
 box_ready || exit 0
+if ! problem=$(disk_preflight "$GB_STATE" "$GB_STAGING" "$RESTIC_CACHE_DIR"); then
+  if [[ $DRY == 1 ]]; then log "dry-run ($MODE): $problem"
+  else alert "backup ($MODE) aborted: $problem"; fi
+  exit 8
+fi
 
 # --- guard 1: stale-computer guard (file set suddenly shrank or went back in time)
 # Hourly and quick both run it; it compares with the latest HOURLY snapshot (tag auto), whose tags
@@ -98,18 +103,45 @@ cur=json.load(open(sys.argv[1])); p=sys.argv[2]; drop=float(sys.argv[3]); back=f
 if not os.path.exists(p) or os.path.getsize(p)==0: print("OK first-run"); sys.exit()
 prev=json.load(open(p)); bad=[]
 for k in ("files","bytes"):
-  if prev.get(k) and cur[k] < prev[k]*(1-drop/100): bad.append(f"{k} {prev[k]} -> {cur[k]} (-{100-100*cur[k]/prev[k]:.0f}%)")
+  if prev.get(k) and cur[k] < prev[k]*(1-drop/100): bad.append(f"{k} dropped over {drop:g}%")
 if prev.get("newest_mtime") and cur["newest_mtime"] < prev["newest_mtime"]-back:
   bad.append(f"newest file went back in time by {(prev['newest_mtime']-cur['newest_mtime'])/3600:.1f}h")
-print("STALE "+"; ".join(bad) if bad else "OK")
+if not bad: print("OK"); sys.exit()
+
+def size(n):
+  value=n
+  for unit in ("B","KiB","MiB","GiB","TiB","PiB"):
+    if value < 1024: break
+    if unit != "PiB": value /= 1024
+  return f"{n} ({value:.1f} {unit})"
+
+def change(key, fmt=str):
+  old,new=prev.get(key,0),cur[key]
+  pct=f"{abs(new-old)*100/old:.1f}%" if old else "n/a"
+  direction="down" if new < old else "up"
+  delta=f"{direction} {pct}" if new != old else "unchanged"
+  return f"{key} {fmt(old)} -> {fmt(new)} ({delta})"
+
+snap=(prev.get("snapshot") or "")[:8]
+baseline=f"snapshot {snap}" if snap else "local manifest (snapshot unknown)"
+if prev.get("time"): baseline+=f" at {prev['time']}"
+print(f"STALE baseline {baseline}, {change('files')}, {change('bytes',size)}. "
+      f"{', '.join(bad)}. Compare the live box with ./restore.sh ls {snap or 'latest'} and check ./status.sh. "
+      'Only with owner approval for an intentional change, run ./backup.sh --force "<reason>" --no-forget')
 PY
 )
 if [[ "$verdict" == STALE* ]]; then
   if [[ -n "$FORCE" ]]; then log "guard overridden ($verdict) reason: $FORCE"
   elif [[ $DRY == 1 ]]; then log "dry-run ($MODE): stale guard WOULD trip: ${verdict#STALE }"; exit 4
   else
-    echo "$(date +%s) $MODE ${verdict#STALE }" > "$GUARD_LATCH"   # blocks forget/prune until a good hourly backup
-    alert "STALE-COMPUTER GUARD tripped ($MODE), backup ABORTED: ${verdict#STALE }. Nothing was uploaded and no old snapshot was touched; forget/prune are blocked until a successful hourly backup. Compare with 'restore.sh ls latest'; if the change is intentional run: backup.sh --force \"why\""; exit 4; fi
+    # Refresh diagnostics on every trip, retaining the first trip until a good hourly backup.
+    first=""
+    if [[ -s "$GUARD_LATCH" ]]; then read -r first _ < "$GUARD_LATCH" || true; fi
+    first=$(epoch_ok "$first")
+    echo "${first:-$(date +%s)} $MODE ${verdict#STALE }" > "$GUARD_LATCH"
+    alert "STALE-COMPUTER GUARD tripped ($MODE), backup ABORTED: ${verdict#STALE }. Nothing was uploaded and no old snapshot was touched. Forget/prune are blocked until a successful hourly backup."
+    exit 4
+  fi
 fi
 
 if [[ $DRY == 1 ]]; then

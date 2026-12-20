@@ -32,12 +32,13 @@ if [[ "${GB_LOCK_HELD:-0}" != 1 ]]; then
   flock -w "${LOCK_WAIT:-3600}" 9 || { log "test-restore ($MODE): backup lock busy; not run now"; exit 75; }
   took_lock test-restore "$MODE"
 fi
+mkdir -p "$RESTORE_BASE"
+problem=$(disk_preflight "$GB_STATE" "$RESTORE_BASE") || fail "$problem"
 if [[ -z "$SNAP" ]]; then
   SNAP=$(R snapshots --no-lock --host "$BACKUP_HOST" --tag auto --json 2>>"$(log_path)" | python3 -c 'import json,sys;s=sorted(json.load(sys.stdin),key=lambda x:x["time"]);print(s[-1]["id"] if s else "")') \
     || fail "cannot list snapshots: restic snapshots failed or timed out, rc=$? (124 = timed out; see $(log_path))"
   [[ -n "$SNAP" ]] || { log "test-restore: no hourly snapshot yet; nothing to test"; exit 0; }
 fi
-mkdir -p "$RESTORE_BASE"
 T="$RESTORE_BASE/restore-test-$(date +%Y%m%d-%H%M%S)"
 mkdir -m 700 "$T"   # only clean up a private directory created by this run
 cleanup_dirs=("$T")
