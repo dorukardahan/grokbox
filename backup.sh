@@ -3,21 +3,85 @@
 #   backup.sh                hourly snapshot, tag `auto` (+ brain export, SQLite copies, forget)
 #   backup.sh --quick        quick snapshot, tag `quick` (same roots/excludes; unchanged files are
 #                            only stat'ed). Never waits: skips if any other backup/check holds the lock.
-# Flags: --dry-run (no upload, no lock), --force "reason" (bypass stale guard once), --no-forget,
+#   backup.sh --rebaseline --reason "intentional cleanup" [--baseline ID] [--dry-run]
+#        Hourly only. Bypass the guard once, defer retention and audit in state/rebaseline.log.
+#        --baseline binds either override to the reviewed snapshot (at least 4 hex digits).
+# Flags: --dry-run (no upload, no lock), --force "reason" [--baseline ID] (legacy override), --no-forget,
 #        --wait SECONDS (hourly only: wait for a running quick snapshot to finish, default 0)
-# Exit codes: 0 ok/skipped, 3 missing credentials, 4 stale-computer guard tripped, 6 incomplete snapshot
-# (kept, alert raised, no baseline/last-success update, no forget), 7 repo unreachable, 8 disk preflight failed.
-source "$(dirname "$0")/lib.sh"
+# Exit codes: 0 ok/skipped, 2 invalid arguments, 3 missing credentials, 4 stale guard or baseline mismatch,
+# 6 incomplete snapshot (kept, alert raised, no baseline/last-success update, no forget),
+# 7 repo unreachable, 8 disk preflight failed.
+
+# Reject invalid overrides before lib.sh creates any state directories.
+usage_error() { echo "backup.sh: $*" >&2; exit 2; }
 DRY=0; FORCE=""; FORGET=1; MODE=auto; WAIT=0; WAIT_REQUESTED=0
+REBASELINE=0; REASON=""; BASELINE=""
 while [[ $# -gt 0 ]]; do case "$1" in
-  --dry-run) DRY=1;; --force) FORCE="${2:?reason required}"; shift;; --no-forget) FORGET=0;;
-  --quick) MODE=quick;; --wait) WAIT="${2:?seconds}"; WAIT_REQUESTED=1; shift;;
-  *) echo "unknown arg $1"; exit 2;; esac; shift; done
+  --dry-run) DRY=1;; --no-forget) FORGET=0;; --rebaseline) REBASELINE=1;;
+  --force|--reason)
+    # A missing reason must not consume a safety flag such as --dry-run.
+    case "${2:-}" in
+      --dry-run|--no-forget|--rebaseline|--force|--reason|--baseline|--quick|--wait) usage_error "$1 requires a reason";;
+    esac
+    # Never let a reason insert control characters or extra lines in either log.
+    reason=$(python3 - "${2:-}" <<'PY'
+import sys
+text = "".join(c if c.isprintable() else " " for c in sys.argv[1])
+print(" ".join(text.split()))
+PY
+)
+    [[ -n "$reason" ]] || usage_error "$1 requires a non-blank reason"
+    if [[ $1 == --force ]]; then FORCE="$reason"; else REASON="$reason"; fi
+    shift;;
+  --baseline) [[ -n ${2:-} && ${2:-} != --* ]] || usage_error "--baseline requires a snapshot ID"
+    BASELINE="$2"; shift;;
+  --quick) MODE=quick;;
+  --wait) [[ -n ${2:-} && ${2:-} != --* ]] || usage_error "--wait requires seconds"
+    WAIT="$2"; WAIT_REQUESTED=1; shift;;
+  *) usage_error "unknown arg $1";; esac; shift; done
+if [[ $REBASELINE == 1 ]]; then
+  [[ $MODE == auto ]] || usage_error "--rebaseline cannot be combined with --quick"
+  [[ -n "$REASON" ]] || usage_error "--rebaseline requires --reason with a non-blank reason"
+  [[ -z "$FORCE" ]] || usage_error "choose either --rebaseline or --force"
+  FORCE="$REASON"; FORGET=0
+elif [[ -n "$REASON" ]]; then usage_error "--reason requires --rebaseline"; fi
+[[ -z "$BASELINE" || -n "$FORCE" ]] || usage_error "--baseline requires --rebaseline or --force"
 [[ $MODE == quick ]] && WAIT=0
+PREVIEW=0
+if [[ $DRY == 1 && ( $REBASELINE == 1 || -n "$BASELINE" ) ]]; then PREVIEW=1; fi
+GB_READ_ONLY=$PREVIEW source "$(dirname "$0")/lib.sh"
+
+# Capture guard counts before manifest-last-good is replaced. Early aborts can have unknown counts.
+OLD_ID=""; OLD_FILES=""; OLD_BYTES=""; F=""; B=""; SNAPSHOT=""
+rebaseline_event() {
+  local outcome="$1" old="${OLD_ID:0:8}" target=unchanged
+  if [[ $outcome == preview ]]; then target="proposed hourly snapshot"
+  else
+    if [[ $outcome == complete ]]; then target="${SNAPSHOT:0:8}"
+    elif [[ -n "$SNAPSHOT" ]]; then target="unchanged (snapshot ${SNAPSHOT:0:8})"; fi
+    python3 - "$outcome" "$old" "$OLD_FILES" "$OLD_BYTES" "$F" "$B" "${SNAPSHOT:0:8}" \
+      "$REASON" "$BASELINE" >> "$GB_STATE/rebaseline.log" <<'PY'
+import datetime, json, sys
+outcome, baseline, old_files, old_bytes, files, size, snapshot, reason, requested = sys.argv[1:]
+def count(n):
+    return int(n) if n else None
+print(json.dumps(dict(timestamp=datetime.datetime.now().astimezone().isoformat(), outcome=outcome,
+                      baseline=baseline or None, requested_prefix=requested or None,
+                      old_files=count(old_files), old_bytes=count(old_bytes),
+                      new_files=count(files), new_bytes=count(size),
+                      snapshot=snapshot or None, reason=reason)))
+PY
+  fi
+  log "rebaseline $outcome: baseline ${old:-unknown} -> $target, files ${OLD_FILES:-unknown} -> ${F:-unknown}," \
+      "bytes ${OLD_BYTES:-unknown} -> ${B:-unknown}; retention deferred (no forget/prune); reason: $REASON"
+}
+
 if [[ $DRY == 1 ]]; then   # private temp files: a dry run never touches shared state
+  if [[ $PREVIEW == 1 ]]; then trap - ERR; LOG=/dev/null; fi
   DRY_TMP=$(mktemp -d "${TMPDIR:-/tmp}/grokbox-dry.XXXXXX"); trap 'rm -rf "$DRY_TMP"' EXIT
   EXCL_FILE="$DRY_TMP/excludes.combined"
 else
+  if [[ $REBASELINE == 1 ]]; then trap 'rebaseline_event aborted' EXIT; fi
   exec 9>"$GB_STATE/backup.lock"
   if ! flock -w "$WAIT" 9; then
     problem=$(lock_problem); [[ -z "$problem" ]] || alert "$problem"
@@ -31,15 +95,24 @@ else
   rm -f "$GB_STATE"/snapshot-list.* "$GB_STATE"/promote-list.* "$GB_STATE"/promote-error.* "$GB_STATE"/promote-tag.*
   took_lock "$MODE"
   if [[ $MODE == auto ]]; then
-    STARTED=$(date +%s); RESULT=failed; SNAPSHOT=""; FILES=0; BYTES=0; ADDED=0; UNREADABLE=0
-    # shellcheck disable=SC2329 # invoked by EXIT trap
+    STARTED=$(date +%s); RESULT=failed; FILES=0; BYTES=0; ADDED=0; UNREADABLE=0
     write_backup_result() {
       printf 'result=%s\ntime=%s\nsnapshot=%s\nfiles=%s\nbytes=%s\nadded=%s\nduration_s=%s\nunreadable=%s\n' \
         "$RESULT" "$(date +%s)" "${SNAPSHOT:0:8}" "$FILES" "$BYTES" "$ADDED" "$(( $(date +%s) - STARTED ))" "$UNREADABLE" \
         > "$GB_STATE/last-backup.result.tmp"
       mv "$GB_STATE/last-backup.result.tmp" "$GB_STATE/last-backup.result"
     }
-    trap write_backup_result EXIT
+    # shellcheck disable=SC2329 # invoked by EXIT trap
+    finish_hourly() {
+      write_backup_result
+      [[ $REBASELINE == 1 ]] || return 0
+      if [[ $1 == 0 && $RESULT == complete ]]; then
+        rebaseline_event complete
+        rm -f "$GUARD_LATCH"   # only after promotion, result and audit all succeeded
+      elif [[ $RESULT == incomplete ]]; then rebaseline_event incomplete
+      else rebaseline_event aborted; fi
+    }
+    trap 'finish_hourly "$?"' EXIT
     write_backup_result  # a hard kill must not leave the previous complete result authorizing prune
   fi
   need_creds
@@ -60,27 +133,35 @@ fi
 # carry files/bytes/newest. A trip writes state/ALERT and uploads nothing.
 cur="$GB_STATE/manifest-$MODE.json"; [[ $DRY == 1 ]] && cur="$DRY_TMP/manifest.json"
 manifest "${PATHS[@]}" > "$cur"
+read -r F B N < <(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d["files"],d["bytes"],d["newest_mtime"])' "$cur")
 prev="$GB_STATE/manifest-last-good.json"
-remote_prev="$GB_STATE/manifest-remote.json"
 PARENT=()
-if [[ $DRY == 0 ]]; then   # prefer the repo's last snapshot (local state may itself be rolled back)
-  list_err=$(mktemp "$GB_STATE/snapshot-list.XXXXXX")
-  if snapshot_list "$GB_STATE/snapshots.json.tmp" "$list_err" --host "$BACKUP_HOST" --json; then
+if [[ $DRY == 0 || $PREVIEW == 1 ]]; then   # local state may itself be rolled back
+  work="$GB_STATE"; list_args=()
+  if [[ $PREVIEW == 1 ]]; then
+    work="$DRY_TMP"; list_args=(--no-cache)
+    R_TIMEOUT="$RESTIC_TIMEOUT_META"   # handle timeouts here without writing alerts
+  fi
+  remote_prev="$work/manifest-remote.json"
+  list_err=$(mktemp "$work/snapshot-list.XXXXXX")
+  if snapshot_list "$work/snapshots.json.tmp" "$list_err" --host "$BACKUP_HOST" --json "${list_args[@]}"; then
     rm -f "$list_err"
-    mv "$GB_STATE/snapshots.json.tmp" "$GB_STATE/snapshots.json"
+    mv "$work/snapshots.json.tmp" "$work/snapshots.json"
     rm -f "$remote_prev"
-    python3 - "$GB_STATE/snapshots.json" > "$remote_prev" <<'PY' || true
+    python3 - "$work/snapshots.json" > "$remote_prev" <<'PY' || true
 import json,sys
 s=[x for x in json.load(open(sys.argv[1])) if "auto" in (x.get("tags") or []) and "incomplete" not in (x.get("tags") or [])]
 s.sort(key=lambda x: x["time"])
 if s:
   t={k:v for k,v in (x.split("=",1) for x in s[-1].get("tags",[]) if "=" in x)}
-  if "files" in t: print(json.dumps({"files":int(t["files"]),"bytes":int(t["bytes"]),"newest_mtime":int(t["newest"]),"snapshot":s[-1]["short_id"],"time":s[-1]["time"]}))
+  if "files" in t:
+    print(json.dumps({"files":int(t["files"]),"bytes":int(t["bytes"]),"newest_mtime":int(t["newest"]),
+                      "snapshot":s[-1].get("id") or s[-1].get("short_id"),"time":s[-1]["time"]}))
 PY
     [[ -s "$remote_prev" ]] && prev="$remote_prev"
     # Explicit parent = newest snapshot of this tag with the same paths, so hourly and quick chains
     # never force each other to re-read everything.
-    pid=$(python3 - "$GB_STATE/snapshots.json" "$MODE" "${PATHS[@]}" <<'PY'
+    pid=$(python3 - "$work/snapshots.json" "$MODE" "${PATHS[@]}" <<'PY'
 import json,sys
 mode=sys.argv[2]; roots=sorted(sys.argv[3:])
 s=[x for x in json.load(open(sys.argv[1])) if mode in (x.get("tags") or []) and "incomplete" not in (x.get("tags") or []) and sorted(x.get("paths") or [])==roots]
@@ -90,18 +171,24 @@ PY
 )
     [[ -n "$pid" ]] && PARENT=(--parent "$pid")
   else
-    rm -f "$GB_STATE/snapshots.json.tmp"
-    if restic_lock_error "$list_err"; then
+    rm -f "$work/snapshots.json.tmp"
+    if [[ $PREVIEW == 1 ]]; then log "dry-run: cannot list snapshots to verify the guard baseline"
+    elif restic_lock_error "$list_err"; then
       alert "$MODE: repository is locked (stale lock?) so snapshots could not be listed; backup NOT run"
     else alert "$MODE: cannot list snapshots on $RESTIC_REPOSITORY (Drive/auth problem?); backup NOT run"; fi
     rm -f "$list_err"; exit 7
   fi
 fi
-verdict=$(python3 - "$cur" "$prev" "$GUARD_MAX_DROP_PCT" "$GUARD_MTIME_BACK_HOURS" <<'PY'
-import json,sys,os
+# Return baseline metadata and verdict from the same guard decision, even when it passes.
+guard=$(python3 - "$cur" "$prev" "$GUARD_MAX_DROP_PCT" "$GUARD_MTIME_BACK_HOURS" <<'PY'
+import json,sys,os,re
 cur=json.load(open(sys.argv[1])); p=sys.argv[2]; drop=float(sys.argv[3]); back=float(sys.argv[4])*3600
-if not os.path.exists(p) or os.path.getsize(p)==0: print("OK first-run"); sys.exit()
-prev=json.load(open(p)); bad=[]
+prev=json.load(open(p)) if os.path.exists(p) and os.path.getsize(p) else {}
+snapshot=prev.get("snapshot") or ""
+if not isinstance(snapshot,str) or not re.fullmatch("[0-9a-fA-F]{4,64}",snapshot): snapshot=""
+print(snapshot,prev.get("files",""),prev.get("bytes",""),sep=",")
+if not prev: print("OK first-run"); sys.exit()
+bad=[]
 for k in ("files","bytes"):
   if prev.get(k) and cur[k] < prev[k]*(1-drop/100): bad.append(f"{k} dropped over {drop:g}%")
 if prev.get("newest_mtime") and cur["newest_mtime"] < prev["newest_mtime"]-back:
@@ -122,14 +209,21 @@ def change(key, fmt=str):
   delta=f"{direction} {pct}" if new != old else "unchanged"
   return f"{key} {fmt(old)} -> {fmt(new)} ({delta})"
 
-snap=(prev.get("snapshot") or "")[:8]
+snap=snapshot[:8]
 baseline=f"snapshot {snap}" if snap else "local manifest (snapshot unknown)"
 if prev.get("time"): baseline+=f" at {prev['time']}"
 print(f"STALE baseline {baseline}, {change('files')}, {change('bytes',size)}. "
       f"{', '.join(bad)}. Compare the live box with ./restore.sh ls {snap or 'latest'} and check ./status.sh. "
-      'Only with owner approval for an intentional change, run ./backup.sh --force "<reason>" --no-forget')
+      'Only with owner approval for an intentional change, run ./backup.sh --rebaseline --reason "<reason>"'
+      + (f" --baseline {snap}" if snap else "") + ' (legacy: ./backup.sh --force "<reason>" --no-forget)')
 PY
 )
+IFS=, read -r OLD_ID OLD_FILES OLD_BYTES <<< "$guard"
+verdict=${guard#*$'\n'}
+if [[ -n "$BASELINE" && ( ! "$BASELINE" =~ ^[[:xdigit:]]{4,64}$ || ${OLD_ID,,} != "${BASELINE,,}"* ) ]]; then
+  log "guard baseline mismatch: expected --baseline ${BASELINE@Q} (at least 4 hex digits), active snapshot ${OLD_ID:-unknown}; backup aborted"
+  exit 4
+fi
 if [[ "$verdict" == STALE* ]]; then
   if [[ -n "$FORCE" ]]; then log "guard overridden ($verdict) reason: $FORCE"
   elif [[ $DRY == 1 ]]; then log "dry-run ($MODE): stale guard WOULD trip: ${verdict#STALE }"; exit 4
@@ -145,7 +239,7 @@ if [[ "$verdict" == STALE* ]]; then
 fi
 
 if [[ $DRY == 1 ]]; then
-  read -r F B < <(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d["files"],d["bytes"])' "$cur")
+  if [[ $REBASELINE == 1 ]]; then rebaseline_event preview; fi
   log "dry-run ($MODE): would back up files=$F bytes=$B (manifest estimate; guard verdict: $verdict)"; exit 0; fi
 
 # --- consistent copies of live SQLite databases + brain export (at most hourly)
@@ -166,7 +260,6 @@ if [[ $MODE == auto ]] && [[ ! -f "$inv" || -n "$(find "$inv" -mmin +1440)" ]]; 
   timeout 900 bash "$GB_DIR/rebuild-kit/inventory.sh" >/dev/null 2>>"$(log_path)" || log "WARN inventory refresh failed"; fi
 
 exclude_args
-read -r F B N < <(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d["files"],d["bytes"],d["newest_mtime"])' "$cur")
 TAGS=(--tag incomplete --tag "profile=$BACKUP_PROFILE" --tag "files=$F" --tag "bytes=$B" --tag "newest=$N")
 log "backup start mode=$MODE profile=$BACKUP_PROFILE files=$F bytes=$B parent=${PARENT[1]:-none}"
 rc=0   # `|| rc=$?` keeps both errexit and the ERR trap quiet for restic's rc=3 (partial but valid snapshot)
@@ -321,11 +414,13 @@ if [[ $MODE == auto ]]; then
   # backup.lock serializes writers; readers see only the complete, bounded history.
   { [[ ! -f "$GB_STATE/hourly-history" ]] || cat "$GB_STATE/hourly-history"; cat "$GB_STATE/last-success"; } | tail -n 400 > "$GB_STATE/hourly-history.tmp"
   mv "$GB_STATE/hourly-history.tmp" "$GB_STATE/hourly-history"
-  rm -f "$GUARD_LATCH" "$GB_STATE/last-partial" "$GB_STATE/backup-skipped"   # only a good hourly backup clears the latch
+  rm -f "$GB_STATE/last-partial" "$GB_STATE/backup-skipped"
+  if [[ $REBASELINE == 0 ]]; then rm -f "$GUARD_LATCH"; fi
   [[ -z "$NO_FORGET_WHY" ]] && rm -f "$SQLITE_LATCH"   # ...and the SQLite latch needs a fully clean hourly
 fi
 log "backup ok mode=$MODE rc=$rc"
-if [[ -n "$NO_FORGET_WHY" ]]; then log "forget skipped: $NO_FORGET_WHY"
+if [[ $REBASELINE == 1 ]]; then log "forget skipped: retention deferred for re-baseline"
+elif [[ -n "$NO_FORGET_WHY" ]]; then log "forget skipped: $NO_FORGET_WHY"
 elif [[ -e "$GUARD_LATCH" ]]; then alert "forget skipped: stale guard latch ($GUARD_LATCH) is set"
 elif [[ -e "$SQLITE_LATCH" ]]; then alert "forget skipped: SQLite staging failed earlier ($SQLITE_LATCH is set; clears after a fully successful hourly backup)"
 elif [[ -e "$GB_STATE/CHECK_FAILED" ]]; then log "forget skipped: integrity check failure latch is set"

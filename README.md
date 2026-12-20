@@ -120,8 +120,11 @@ It sends each reminder once per outage, even across restarts. If several reminde
 - **Stale-computer guard** (a heuristic, not a guarantee): aborts (exit 4, `state/ALERT`, nothing uploaded) if the file count or bytes
   dropped by more than 20 % vs the last good hourly snapshot, or the newest file mtime is 6 h older. It catches a box that came back
   empty or old. A smaller rollback can pass. Compare the live box with the baseline identified in the alert using
-  `./restore.sh ls <snapshot>` and review `./status.sh`. Only if the owner confirms the change was intentional,
-  use `./backup.sh --force "<reason>" --no-forget` to override once and skip retention for that run.
+  `./restore.sh ls <snapshot>` and review `./status.sh`. If the owner confirms an intentional cleanup, preview it with
+  `./backup.sh --dry-run --rebaseline --reason "<reason>" --baseline <snapshot>`. The optional ID prefix
+  (at least four hex digits) must match the current baseline. Remove `--dry-run` to take an hourly snapshot,
+  defer retention for this run and record the outcome in `state/rebaseline.log`. The legacy `--force "<reason>"`
+  also accepts `--baseline` but needs `--no-forget` to skip retention.
   The latch `state/GUARD_TRIPPED` keeps the first trip time and blocks forget/prune until a successful hourly backup.
 - **Free disk space** must meet `MIN_FREE_DISK_MB` (4096 MiB by default) on each filesystem used for state, staging
   and restic cache before backup, or state and `RESTORE_BASE` before a test restore. Low space stops the job before
@@ -253,7 +256,7 @@ For box moves, missing local files, or rebuilding a brand-new box, see [REBUILD.
 | `AGENTS.md` | step-by-step instructions for a Grok Bot |
 | `install.sh` | idempotent setup; `--init`, `--schedule`, `--restart-scheduler`, `--stop-scheduler`, `--gen-password`, `--show-password` |
 | `auth-gdrive.sh` | Google Drive login for rclone (own OAuth client, or `--rclone-default-client`) |
-| `backup.sh` | hourly (`auto`) or `--quick`; guards, SQLite copies, brain export, forget; `--dry-run`, `--force "why"` |
+| `backup.sh` | hourly (`auto`) or `--quick`; guards, SQLite copies, brain export, forget; `--dry-run`, `--rebaseline --reason "why"`, `--force "why"` |
 | `check.sh` | daily forget + prune + check; monthly test restore; starts the capacity watch + log retention |
 | `quota-check.sh` / `log-retention.sh` | nightly housekeeping called by `check.sh` ([docs/capacity-and-logs.md](docs/capacity-and-logs.md)) |
 | `test-restore.sh` | real restore of a sample + checksum verification, then deleted |
