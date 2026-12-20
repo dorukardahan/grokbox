@@ -6,6 +6,11 @@ is the only supported version.
 
 ## [Unreleased]
 
+### Changed
+- `manifest.py` compiles exclusion patterns once per walk and skips directory size totals unless
+  `--top` is requested. It also accepts `--excludes` and `--ignore-mtime` as aliases for
+  `--exclude-file` and `--ignore-newest`.
+
 ## [0.1.0] - 2026-10-30
 
 First public release.

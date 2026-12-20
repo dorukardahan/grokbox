@@ -52,6 +52,7 @@ because it downloads the binaries.
 | suite | what it covers |
 |---|---|
 | `bash tests/smoke.sh` | end-to-end flow against a local restic repo: install, init, backups, restore, guards, check, scheduler, server-export failure cases |
+| `bash tests/manifest.sh` | exclusion matching, manifest JSON and a timed walk against the original `fnmatch` loop |
 | `bash tests/ci-install.sh` | CI workflow file, pinned checksums and `install.sh` download verification (fake `curl`), runbook commands, doc links and the routine handoff line |
 | `bash tests/health.sh` | `doctor.sh`, weekly test restore, alert dedupe + `ALERT_HOOK`, expected-bot roster, Drive report (fake rclone) |
 | `bash tests/locks.sh` | lock and snapshot-promotion regressions with a fake restic and synthetic credentials |
