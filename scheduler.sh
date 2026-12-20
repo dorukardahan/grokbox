@@ -76,7 +76,7 @@ while true; do
     age_h=$(( ( $(date +%s) - ref ) / 3600 ))
     if (( age_h >= ALERT_NO_SUCCESS_HOURS )); then
       if ! lock_busy; then
-        alert "no successful HOURLY snapshot for ${age_h}h ($what); check $LOG"
+        alert "no successful HOURLY snapshot for ${age_h}h ($what); check $(log_path)"
       else
         problem=$(lock_problem)
         if [[ -n "$problem" ]]; then alert "$problem"

@@ -39,9 +39,22 @@ export TZ
 umask 077   # state, logs, staging and restored scratch data are private by default
 mkdir -p "$GB_STATE" "$GB_LOGS" "$GB_STAGING" "$RESTIC_CACHE_DIR"
 chmod 700 "$GB_STATE" "$GB_LOGS" "$GB_STAGING" 2>/dev/null || true
-LOG="$GB_LOGS/backup-$(date +%Y-%m).log"
+# Only advance the last default path. A caller may have assigned its own LOG.
+refresh_log() {
+  [[ "${LOG:-}" == "${_default_log:-}" ]] || return 0
+  _default_log="$GB_LOGS/backup-${1:-$(date +%Y-%m)}.log"
+  LOG="$_default_log"
+}
+refresh_log
+# Direct redirects expand before the command runs, so resolve their path at open time.
+log_path() { refresh_log; printf '%s\n' "$LOG"; }
 ALERTS_LOG="$GB_LOGS/alerts.log"
-log()  { echo "[$(date '+%F %T %Z')] $*" | tee -a "$LOG" >&2; }
+log() {
+  local stamp
+  stamp=$(date '+%F %T %Z')
+  refresh_log "${stamp:0:7}"
+  echo "[$stamp] $*" | tee -a "$LOG" >&2
+}
 # alert: loud, persistent failure marker. state/ALERT stays until `status.sh --ack`.
 # Dedupe: the same text goes into ALERT/alerts.log and to the hook once per incident; repeats are only noted
 # in the month log (state/alert-seen holds "key first-seen count"). The incident key ignores the timestamp and
@@ -253,11 +266,13 @@ _rt() { local t="${R_TIMEOUT:-${RESTIC_TIMEOUT:-3h}}" rc=0
 }
 # File-only diagnostics; logging must never affect a restic call's streams or result.
 _restic_call_log() {
-  local wrapper="$1" caller="${BASH_SOURCE[2]:-$0}" function="${FUNCNAME[2]:-main}"; shift
+  local wrapper="$1" caller="${BASH_SOURCE[2]:-$0}" function="${FUNCNAME[2]:-main}" stamp; shift
   caller="${caller##*/}"
+  stamp=$(date '+%F %T %Z' 2>/dev/null) || return 0
+  refresh_log "${stamp:0:7}"
   {
     printf '[%s] restic call: caller=%s:%s pid=%s ppid=%s wrapper=%s cmd=' \
-      "$(date '+%F %T %Z')" "$caller" "$function" "$$" "$PPID" "$wrapper"
+      "$stamp" "$caller" "$function" "$$" "$PPID" "$wrapper"
     printf '%q ' "$@"; printf '\n'
   } 2>/dev/null >>"$LOG" || true
 }
@@ -271,7 +286,7 @@ restic_unlock_once() {  # WHAT [REASON]: REASON says why the repository needed u
   local what="$1" reason="${2:-repository was locked}" rc=0
   [[ $GB_UNLOCK_DONE == 0 ]] || return 0
   GB_UNLOCK_DONE=1
-  R unlock >>"$LOG" 2>&1 || rc=$?
+  R unlock >>"$(log_path)" 2>&1 || rc=$?
   log "$what: plain restic unlock ran rc=$rc"
   alert "$what: $reason; plain restic unlock (stale locks only) was run before retrying (rc=$rc)"
 }
@@ -279,12 +294,12 @@ restic_retry_unlock() {  # WRAPPER SUBCOMMAND [args...]; keep stdout unchanged
   local wrapper="$1" cmd="$2" err rc=0; shift 2
   err=$(mktemp "$GB_STATE/restic-error.XXXXXX")
   "$wrapper" "$cmd" --retry-lock "$LOCK_RETRY_WAIT" "$@" 2>"$err" || rc=$?
-  cat "$err" >>"$LOG"
+  cat "$err" >>"$(log_path)"
   if (( rc != 0 )) && restic_lock_error "$err"; then
     restic_unlock_once "$cmd"
     rc=0
     "$wrapper" "$cmd" --retry-lock "$LOCK_RETRY_WAIT" "$@" 2>"$err" || rc=$?
-    cat "$err" >>"$LOG"
+    cat "$err" >>"$(log_path)"
   fi
   rm -f "$err"
   return "$rc"
@@ -295,7 +310,7 @@ snapshot_list() {  # snapshot_list OUTPUT ERROR [snapshots flags...]
   for attempt in 1 2; do
     rc=0
     R snapshots --no-lock "$@" >"$out" 2>"$err" || rc=$?
-    cat "$err" >>"$LOG"
+    cat "$err" >>"$(log_path)"
     (( rc == 0 )) && return 0
     (( rc == 124 || rc == 137 )) && return "$rc"   # timed out: do not double the wait while holding the lock
     [[ $attempt == 2 ]] || sleep "$SNAPSHOT_LIST_RETRY_S"
@@ -450,7 +465,7 @@ prepare_retention() {
   local ids id
   ids=$(R snapshots --no-lock --host "$BACKUP_HOST" --tag incomplete --json | python3 -c 'import json,sys;print("\n".join(s["id"] for s in json.load(sys.stdin) if set(s.get("tags") or []) & {"auto","quick"}))') || return 1
   while IFS= read -r id; do
-    [[ -z "$id" ]] || restic_retry_unlock R tag --remove auto,quick "$id" >>"$LOG" 2>&1 || return 1
+    [[ -z "$id" ]] || restic_retry_unlock R tag --remove auto,quick "$id" >>"$(log_path)" 2>&1 || return 1
   done <<< "$ids"
 }
 

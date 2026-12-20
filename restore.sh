@@ -58,7 +58,7 @@ RTMP=""; trap '[[ -n "$RTMP" ]] && rm -rf "$RTMP" || true' EXIT   # private scra
 # --host guard for this box (a wrong name would silently restore nothing): needs the snapshot list
 if (( ${#HOSTARG[@]} )); then
   RTMP=$(mktemp -d "${TMPDIR:-/tmp}/grokbox-restore.XXXXXX")
-  if ! R_TIMEOUT=600 R snapshots --no-lock --json > "$RTMP/hosts.json" 2>>"$LOG"; then
+  if ! R_TIMEOUT=600 R snapshots --no-lock --json > "$RTMP/hosts.json" 2>>"$(log_path)"; then
     echo "ERROR: cannot list snapshots in $RESTIC_REPOSITORY (Drive/auth/password problem?)" >&2; exit 7; fi
   hrc=0; python3 - "$RTMP/hosts.json" "$BACKUP_HOST" <<'PY2' || hrc=$?
 import json,sys
@@ -102,11 +102,11 @@ if [[ "$rrc" != 0 ]]; then
   # A persistent alert only when restic actually wrote something (a real partial restore); a wrong
   # snapshot id fails before any output and would otherwise alert every day until --ack.
   if [[ -e "$DEST" ]]; then
-    alert "restic restore of $SNAP failed rc=$rrc (see $LOG); partial output may be in $DEST"
-    echo "ERROR: restic restore failed rc=$rrc (see $LOG); partial output may be in $DEST" >&2
+    alert "restic restore of $SNAP failed rc=$rrc (see $(log_path)); partial output may be in $DEST"
+    echo "ERROR: restic restore failed rc=$rrc (see $(log_path)); partial output may be in $DEST" >&2
   else
     log "restic restore of $SNAP failed rc=$rrc: no output was written (wrong snapshot id?)"
-    echo "ERROR: restic restore failed rc=$rrc, no output was written (wrong snapshot id? see $LOG)" >&2; fi
+    echo "ERROR: restic restore failed rc=$rrc, no output was written (wrong snapshot id? see $(log_path))" >&2; fi
   exit 9; fi
 echo "Restored into $DEST (live files untouched)."
 exec 9>&-   # release backup.lock here: the --missing-only prompt below may wait for a human answer

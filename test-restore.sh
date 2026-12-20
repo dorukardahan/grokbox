@@ -29,8 +29,8 @@ if [[ "${GB_LOCK_HELD:-0}" != 1 ]]; then
   took_lock test-restore "$MODE"
 fi
 if [[ -z "$SNAP" ]]; then
-  SNAP=$(R snapshots --no-lock --host "$BACKUP_HOST" --tag auto --json 2>>"$LOG" | python3 -c 'import json,sys;s=sorted(json.load(sys.stdin),key=lambda x:x["time"]);print(s[-1]["id"] if s else "")') \
-    || fail "cannot list snapshots: restic snapshots failed or timed out, rc=$? (124 = timed out; see $LOG)"
+  SNAP=$(R snapshots --no-lock --host "$BACKUP_HOST" --tag auto --json 2>>"$(log_path)" | python3 -c 'import json,sys;s=sorted(json.load(sys.stdin),key=lambda x:x["time"]);print(s[-1]["id"] if s else "")') \
+    || fail "cannot list snapshots: restic snapshots failed or timed out, rc=$? (124 = timed out; see $(log_path))"
   [[ -n "$SNAP" ]] || { log "test-restore: no hourly snapshot yet; nothing to test"; exit 0; }
 fi
 mkdir -p "$RESTORE_BASE"
@@ -38,8 +38,8 @@ T="$RESTORE_BASE/restore-test-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$T"; chmod 700 
 work=$(mktemp -d); chmod 700 "$work"; trap 'rm -rf "$work" "$T"' EXIT
 log "test-restore ($MODE): snapshot ${SNAP:0:8} -> $T"
 # full listing of the snapshot (JSON lines) -> critical paths + random small files
-R ls --no-lock --json "$SNAP" > "$work/ls.jsonl" 2>>"$LOG" \
-  || fail "cannot read snapshot ${SNAP:0:8}: restic ls failed or timed out, rc=$? (124 = timed out; see $LOG)"
+R ls --no-lock --json "$SNAP" > "$work/ls.jsonl" 2>>"$(log_path)" \
+  || fail "cannot read snapshot ${SNAP:0:8}: restic ls failed or timed out, rc=$? (124 = timed out; see $(log_path))"
 python3 - "$work/ls.jsonl" "${TEST_RESTORE_RANDOM_FILES:-25}" "$GB_CONFIG" "$GB_STAGING/brain" "$GB_STAGING/server-export" "$GB_STAGING/sqlite" "${TEST_RESTORE_PATHS[@]}" > "$work/includes.txt" <<'PY'
 import json,sys,random
 files=[]; known=set()
@@ -59,9 +59,9 @@ for f in fixed:
 for p in files[:int(sys.argv[2])]: print(p)
 PY
 if [[ ! -s "$work/includes.txt" ]]; then fail "nothing in snapshot ${SNAP:0:8} to sample (empty snapshot?)"; fi
-R restore "$SNAP" --target "$T" --include-file "$work/includes.txt" --verify >>"$LOG" 2>&1 \
-  || fail "restic restore of ${SNAP:0:8} returned an error (see $LOG)"
-res=$(python3 - "$work/ls.jsonl" "$work/includes.txt" "$T" 2>>"$LOG" <<'PY'
+R restore "$SNAP" --target "$T" --include-file "$work/includes.txt" --verify >>"$(log_path)" 2>&1 \
+  || fail "restic restore of ${SNAP:0:8} returned an error (see $(log_path))"
+res=$(python3 - "$work/ls.jsonl" "$work/includes.txt" "$T" 2>>"$(log_path)" <<'PY'
 import json,sys,os,hashlib,re
 inc=[l.strip() for l in open(sys.argv[2]) if l.strip()]; T=sys.argv[3]
 def want(p): return any(p==i or p.startswith(i.rstrip("/")+"/") for i in inc)

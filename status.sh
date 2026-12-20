@@ -75,7 +75,7 @@ else problems=1; echo "!! Scheduler: NOT running (run install.sh --schedule)"; f
 if [[ ! -s "$RESTIC_PASSWORD_FILE" ]]; then problems=1; echo "!! credentials: restic password file missing ($RESTIC_PASSWORD_FILE); see AGENTS.md step 3"; fi
 if is_rclone_repo && [[ ! -s "$RCLONE_CONFIG" ]]; then problems=1; echo "!! credentials: rclone config missing ($RCLONE_CONFIG); run auth-gdrive.sh"; fi
 if [[ "$(kv_get "$GB_STATE/report-upload.status" result)" == failed ]]; then
-  problems=1; echo "!! Drive report: $([[ "$(kv_get "$GB_STATE/report-upload.status" stage)" == build ]] && echo build || echo upload) of latest-backup-report.txt FAILED at $(date -d "@$(kv_epoch "$GB_STATE/report-upload.status" time)" '+%F %H:%M %Z' 2>/dev/null || echo ?) (see $LOG; retried after the next hourly backup)"; fi
+  problems=1; echo "!! Drive report: $([[ "$(kv_get "$GB_STATE/report-upload.status" stage)" == build ]] && echo build || echo upload) of latest-backup-report.txt FAILED at $(date -d "@$(kv_epoch "$GB_STATE/report-upload.status" time)" '+%F %H:%M %Z' 2>/dev/null || echo ?) (see $(log_path); retried after the next hourly backup)"; fi
 if [[ -e "$GB_STATE/CHECK_FAILED" ]]; then problems=1; echo "!! CHECK FAILED latch set: prune blocked until a passing integrity check"; fi
 if [[ -e "$SQLITE_LATCH" ]]; then problems=1; echo "!! SQLITE LATCH set ($(ts "$SQLITE_LATCH")): SQLite staging failed; forget/prune blocked until a fully successful hourly backup"; fi
 if [[ -s "$GB_STATE/last-success" ]]; then   # same test-restore age and first-start grace as doctor.sh

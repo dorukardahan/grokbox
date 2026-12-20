@@ -26,7 +26,7 @@ write_check_result() {
 trap write_check_result EXIT
 log "check start"
 GB_UNLOCK_DONE=1
-R unlock >>"$LOG" 2>&1 || log "WARN restic unlock failed"   # removes only stale locks (e.g. left by a killed run)
+R unlock >>"$(log_path)" 2>&1 || log "WARN restic unlock failed"   # removes only stale locks (e.g. left by a killed run)
 if [[ -e "$GUARD_LATCH" ]]; then
   alert "check: forget/prune SKIPPED, stale guard latch ($GUARD_LATCH) is set; it clears after a successful hourly backup"
 elif [[ -e "$SQLITE_LATCH" ]]; then
@@ -34,18 +34,18 @@ elif [[ -e "$SQLITE_LATCH" ]]; then
 elif [[ -e "$GB_STATE/CHECK_FAILED" ]]; then
   log "check: forget skipped; integrity check failure latch is set"
 elif prepare_retention; then
-  restic_retry_unlock RT forget --host "$BACKUP_HOST" --tag auto "${KEEP[@]}" >>"$LOG" 2>&1 || alert "forget (auto) failed"
-  restic_retry_unlock RT forget --host "$BACKUP_HOST" --tag quick "${KEEP_QUICK[@]}" >>"$LOG" 2>&1 || alert "forget (quick) failed"
-  restic_retry_unlock RT forget --host "$BACKUP_HOST" --tag incomplete --keep-within 7d >>"$LOG" 2>&1 || alert "forget (incomplete) failed"
+  restic_retry_unlock RT forget --host "$BACKUP_HOST" --tag auto "${KEEP[@]}" >>"$(log_path)" 2>&1 || alert "forget (auto) failed"
+  restic_retry_unlock RT forget --host "$BACKUP_HOST" --tag quick "${KEEP_QUICK[@]}" >>"$(log_path)" 2>&1 || alert "forget (quick) failed"
+  restic_retry_unlock RT forget --host "$BACKUP_HOST" --tag incomplete --keep-within 7d >>"$(log_path)" 2>&1 || alert "forget (incomplete) failed"
 else
   alert "check: retention skipped; incomplete snapshot tags could not be repaired"
 fi
 # Never prune a repository until this run's integrity check passes.
-if R_TIMEOUT="$RESTIC_TIMEOUT_CHECK" R check --read-data-subset "$CHECK_SUBSET" >>"$LOG" 2>&1; then
+if R_TIMEOUT="$RESTIC_TIMEOUT_CHECK" R check --read-data-subset "$CHECK_SUBSET" >>"$(log_path)" 2>&1; then
   CHECK_RESULT=ok; log "check ok"; date +%s > "$GB_STATE/last-check"; rm -f "$GB_STATE/CHECK_FAILED"
 else
   date +%s > "$GB_STATE/CHECK_FAILED"
-  alert "restic check FAILED; prune blocked until a passing check (see $LOG)"; exit 5
+  alert "restic check FAILED; prune blocked until a passing check (see $(log_path))"; exit 5
 fi
 last_result=$(backup_result_status)
 if [[ -e "$GUARD_LATCH" || -e "$SQLITE_LATCH" || -e "$GB_STATE/CHECK_FAILED" ]]; then
@@ -57,8 +57,8 @@ elif [[ "$last_result" != complete ]]; then
   alert "check: prune skipped ($PRUNE_SKIP); repository keeps growing until a complete hourly backup"
 else
   PRUNE_SKIP=""
-  if R_TIMEOUT="$RESTIC_TIMEOUT_CHECK" RT prune >>"$LOG" 2>&1; then PRUNED=1
-  else alert "prune failed or timed out (see $LOG)"; fi
+  if R_TIMEOUT="$RESTIC_TIMEOUT_CHECK" RT prune >>"$(log_path)" 2>&1; then PRUNED=1
+  else alert "prune failed or timed out (see $(log_path))"; fi
 fi
 if [[ "$(date +%d)" == 01 || "${1:-}" == --test-restore ]]; then
   GB_LOCK_HELD=1 "$GB_DIR/test-restore.sh" || true   # alerts on its own

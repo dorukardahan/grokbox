@@ -31,7 +31,7 @@ drive_pct=""; drive_used=""; drive_other=""; drive_free=""; drive_total=""
 if is_rclone_repo; then
   rest="${RESTIC_REPOSITORY#rclone:}"
   if [[ "$rest" == *:* ]]; then remote="${rest%%:*}"; else remote="$GB_REMOTE"; fi
-  if about=$(RCL about "$remote:" --json 2>>"$LOG"); then
+  if about=$(RCL about "$remote:" --json 2>>"$(log_path)"); then
     # Drive's `used` counts only Drive files: Gmail/Photos usage is reported as `other`, while
     # `total` is the whole account quota. drive_pct must reflect the account-wide usage, or a
     # quota filled by mail/photos would never reach the alert threshold.
