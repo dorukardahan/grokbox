@@ -6,6 +6,10 @@ is the only supported version.
 
 ## [Unreleased]
 
+### Fixed
+- `restore.sh` now skips incomplete snapshots for `latest` (including `ls latest`) and checks
+  `MIN_FREE_DISK_MB` at the restore destination before writing files.
+
 ### Changed
 - `manifest.py` compiles exclusion patterns once per walk and skips directory size totals unless
   `--top` is requested. It also accepts `--excludes` and `--ignore-mtime` as aliases for
