@@ -1,8 +1,19 @@
 # REBUILD - what to do when the box moved, files are missing, or the box is brand new
 
 What survives a box move: **files only** (`/workspace`, `/home/box`). Installed system packages, background
-processes (the backup scheduler!) and anything under `/tmp` do NOT. Commands below run in the repo
-directory (default `/workspace/grokbox`).
+processes (the backup scheduler!) and anything under `/tmp` do NOT.
+
+In a fresh Bash session, set `GB_DIR` to your **live install** (this box's path is shown). Use the
+same path when rebuilding. Pin `GB_CONFIG` to avoid falling back to `config.env.example`.
+```bash
+GB_DIR=/workspace/backup-system
+export GB_CONFIG="$GB_DIR/config.env"
+```
+On an empty box, go straight to section 3. For sections 1 and 2, run the following and **stop**
+unless it prints your install directory. Replace `<...>` placeholders before running commands.
+```bash
+cd "$GB_DIR" && test -s "$GB_CONFIG" && pwd
+```
 
 ## 1. After any box move (files still there)
 1. Wait ~15 minutes after boot: the platform may still be copying files back (the hydration guard and the minimum-uptime guard skip backups meanwhile).
@@ -18,23 +29,57 @@ directory (default `/workspace/grokbox`).
 
 ## 2. Files missing, or the box rolled back to an old copy
 1. Do **not** run `backup.sh --rebaseline` or `backup.sh --force` (either would record the damaged state as the newest snapshot).
-2. `./restore.sh list` - pick the last good snapshot.
+2. If scheduled backups might run, `touch state/PAUSE` first. Run `./restore.sh list` and pick the last good snapshot.
 3. `./restore.sh <id> --missing-only /path/you/lost` - restores into `/workspace/restore-<date>-<id>/`,
    then offers to copy back ONLY files that are missing live. Existing files are never overwritten. Or just copy by hand from the restore directory.
-4. `touch state/PAUSE` while you sort it out if hourly snapshots would otherwise run; `rm state/PAUSE` afterwards.
+4. Once the files are verified, `rm state/PAUSE` if you paused backups.
 
 ## 3. Brand-new empty box (disaster)
 You need three things that live **outside** the box: the **restic password**, the **OAuth client JSON** (if you
 used your own client) and **access to your Google account**.
-1. `git clone <the Grok Box repo URL> /workspace/grokbox && cd /workspace/grokbox && cp config.env.example config.env` (use the same `GB_REMOTE`, `GB_FOLDER`, `BACKUP_HOST` as before).
+1. Clone into `$GB_DIR` using the repo URL from your recovery card.
+   ```bash
+   git clone https://github.com/dorukardahan/grokbox "$GB_DIR" &&
+     cd "$GB_DIR" && cp config.env.example config.env
+   ```
+   Edit `config.env` to use the same `GB_REMOTE`, `GB_FOLDER` and `BACKUP_HOST` as before.
 2. Put the password back: set the box secret `RESTIC_BACKUP_PASSWORD` and run `./install.sh` (creates `secrets/restic-pass`).
 3. Put the client JSON at `secrets/gdrive-oauth-client.json` and run `./auth-gdrive.sh` (a different client cannot see the old folder:
    `drive.file` scope; with rclone's default client use `--rclone-default-client`). Check: `./auth-gdrive.sh --test`, then `./restore.sh list` (it stops with an error listing the hosts if `BACKUP_HOST` has no snapshots).
-4. Allow enough free space for the whole restore. `MIN_FREE_DISK_MB` only sets a minimum.
-   Run `./restore.sh latest` to restore the newest complete snapshot into `/workspace/restore-<date>-latest/`
-   (contains `/workspace/...` and `/home/box/...`). Check the printed id, time and tags before moving files.
-   Do not blanket-copy over the box. First `./restore.sh latest --missing-only` (it asks first): it only fills in files that do not exist yet.
-   Then handle every file that exists in both places one by one: compare it with the restored copy, move the current file aside
+4. **Check free space before restoring.** Pick the last good snapshot ID from the list. To find
+   the newest complete snapshot for `BACKUP_HOST`, run `./restore.sh ls latest >/dev/null`.
+   `latest` selects a snapshot tagged `auto` or `quick` without `incomplete`. The command prints
+   its ID, time and tags. Verify them before proceeding.
+
+   Enter the **hexadecimal ID** at the prompt. Using the same ID for both commands keeps the
+   size check and restore on the same snapshot even if `latest` changes.
+   ```bash
+   source ./lib.sh; set +e; trap - ERR
+   read -r -p "Last good snapshot ID: " snapshot_id &&
+     [[ "$snapshot_id" =~ ^[0-9a-f]{8,64}$ ]] &&
+     R stats --no-lock --mode restore-size "$snapshot_id" &&
+     df -h "$RESTORE_BASE" /workspace /home/box || {
+       unset snapshot_id
+       echo "STOP: enter a hexadecimal snapshot ID and resolve any errors above." >&2
+     }
+   ```
+   Stop if either check fails. Compare the restore size with the `Avail` column for the scratch
+   directory and each destination. `restore.sh` checks `MIN_FREE_DISK_MB` before writing, but
+   that minimum may be too small for the restore.
+
+   `--missing-only` restores the **whole selection** under `$RESTORE_BASE` (default `/workspace`),
+   then asks before copying missing files back. The scratch copy stays on disk. On a shared filesystem
+   allow **roughly twice the restored size** plus headroom. On separate filesystems allow the full
+   restore size on scratch and space for each destination's files. If space is tight, stop and
+   choose a larger `RESTORE_BASE` in `config.env` or append only the paths you need to the command below.
+   Recheck space after any change.
+
+   Run the restore **once** and keep the directory it prints.
+   ```bash
+   ./restore.sh "${snapshot_id:?snapshot ID required}" --missing-only
+   ```
+   Existing files are never overwritten. Compare only the files that already existed before copy-back
+   with their restored copies. If a file needs replacing, move the current file aside
    (e.g. `mv <path> <path>.old`), and only then copy the restored one into place. Consistent SQLite copies are under
    `staging/sqlite/<original path>` (the live `*.db` files of staged databases are intentionally not in the snapshot); restore each
    one this way (SQLite recovery, per database: stop whatever writes the DB; move the current DB and its

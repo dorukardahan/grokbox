@@ -54,10 +54,10 @@ for arch in amd64 arm64; do
 done
 
 # Set up isolated offline config and fake curl for install.sh tests
-mkdir -p "$TMP/state" "$TMP/logs" "$TMP/staging" "$TMP/cache" "$TMP/secrets" "$TMP/fakebin"
+mkdir -p "$TMP/state" "$TMP/logs" "$TMP/staging" "$TMP/cache" "$TMP/test-credentials" "$TMP/fakebin"
 cat > "$TMP/config.env" <<CFG
 GB_BIN="$REPO_DIR/bin"
-GB_SECRETS="$TMP/secrets"
+GB_SECRETS="$TMP/test-credentials"
 GB_STATE="$TMP/state"; GB_LOGS="$TMP/logs"; GB_STAGING="$TMP/staging"; GB_CACHE="$TMP/cache"
 source "$REPO_DIR/config.env.example"
 export AGENTS_DIR="$TMP/agents"
@@ -186,8 +186,9 @@ printf '%s  %s\n' "$RB_SHA" "$RB_NAME" > "$SRV/rs.sums"
 run_ok "install.sh resolves relative GB_CHECKSUMS before cd into temp dir" \
   bash -c 'cd "$1" && PATH="$1/fakebin:$PATH" GB_CONFIG="$1/config-rel.env" GB_CHECKSUMS="checksums.good" "$2/install.sh"' _ "$TMP" "$REPO_DIR"
 
-step "3. Runbooks: doc lint (keywords in docs/runbooks.md) and offline restic repair/rewrite verification"
+step "3. Runbooks: doc lint and offline restic repair/rewrite verification"
 RB_DOC="$REPO_DIR/docs/runbooks.md"
+REBUILD_DOC="$REPO_DIR/REBUILD.md"
 check "docs/runbooks.md exists" test -s "$RB_DOC"
 check "doc lint: runbook covers repository repair (repair index)" grep -q "repair index" "$RB_DOC"
 check "doc lint: runbook covers repository repair (repair snapshots)" grep -q "repair snapshots" "$RB_DOC"
@@ -196,10 +197,29 @@ check "doc lint: runbook covers Drive trash recovery (rclone backend untrash)" g
 check "doc lint: runbook covers Drive trash recovery (PRUNE_USE_TRASH)" grep -q "PRUNE_USE_TRASH" "$RB_DOC"
 check "doc lint: runbook covers wrong BACKUP_HOST (rewrite --new-host)" grep -q -- "--new-host" "$RB_DOC"
 check "doc lint: runbook covers wrong BACKUP_HOST (restore.sh --any-host fallback)" grep -q -- "--any-host" "$RB_DOC"
-check "runbook read-only restic examples do not take locks" python3 - "$RB_DOC" <<'PYNOLOCK'
-import re,sys
+check "doc lint: interactive Bash, live config, restore lock order and free space" python3 - "$RB_DOC" "$REBUILD_DOC" <<'PYRECOVERY'
+import re, subprocess, sys
+from pathlib import Path
+runbooks, rebuild = (Path(p).read_text() for p in sys.argv[1:])
+for doc in (runbooks, rebuild):
+    assert 'cd "$GB_DIR"' in doc and 'GB_CONFIG="$GB_DIR/config.env"' in doc
+    assert 'cd /workspace/grokbox' not in doc
+    for block in re.findall(r'```bash\n(.*?)```', doc, re.S):
+        assert not re.search(r'\breturn\b', block), block
+        subprocess.run(['bash', '-n'], input=block, text=True, check=True)
+assert 'gb_lock && R unlock' in runbooks
+drive = runbooks.split('## 2. ', 1)[1].split('## 3. ', 1)[0]
+resume = re.search(r'^rm -f .*\$GB_STATE/PAUSE', drive, re.M)
+assert resume and drive.index('gb_lock') < drive.index('exec 9>&-') < drive.index('./restore.sh') < resume.start()
+disaster = rebuild.split('## 3. ', 1)[1].split('## Recovery card', 1)[0]
+restores = re.findall(r'\./restore\.sh (?!list\b|ls\b)[^`\n]+', disaster)
+assert len(restores) == 1 and '--missing-only' in restores[0]
+assert disaster.index('--mode restore-size') < disaster.index('df -h') < disaster.index(restores[0])
+PYRECOVERY
+check "runbook read-only restic examples do not take locks" python3 - "$RB_DOC" "$REBUILD_DOC" <<'PYNOLOCK'
+import fileinput, re
 examples=[]
-for line in open(sys.argv[1]):
+for line in fileinput.input():
     if re.match(r'^\s*(?:R_TIMEOUT=\S+\s+)?(?:restic|R|RT)\s+(?:snapshots|ls|stats|find|cat|list|diff|restore)\b',line):
         examples.append(line)
 assert examples and all('--no-lock' in line for line in examples)
@@ -207,7 +227,7 @@ PYNOLOCK
 
 # Offline verification of runbook restic commands (repair index + rewrite --new-host --forget)
 if [[ -x "$REPO_DIR/bin/restic" ]]; then
-  PASSF="$TMP/secrets/restic-pass"
+  PASSF="$TMP/test-credentials/restic-pass"
   mkdir -p "$TMP/src-data"
   echo "runbook test payload" > "$TMP/src-data/hello.txt"
   rs() { "$REPO_DIR/bin/restic" -r "$TMP/repo" --password-file "$PASSF" "$@"; }
