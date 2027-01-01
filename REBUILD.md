@@ -93,21 +93,24 @@ used your own client) and **access to your Google account**.
    npm/uv tools; `state/rebuild-kit/venvs/*.txt` are pip freezes of every venv. Venvs and model caches are in the backup by default; the
    freezes are the fallback when a restored venv does not run on a new image.
 
-## Recovery card (fill in, keep OUTSIDE the box, e.g. in your password manager)
-Without these values a brand-new box cannot find or open the backups. None of them is a secret except
-the two marked ones; never commit the filled-in card.
+## Recovery card for Doruk's GrokBox
 
-| what | your value | where it is used |
+Keep a copy of this public recovery card outside the box. **Never add secret values.**
+On 1 Jan 2027, Doruk confirmed that he keeps both the OAuth client file and the restic password
+off the box in his 1Password item "Grok Bot".
+
+| Setting | Value or storage location | Where it is used |
 |---|---|---|
-| Google account that owns the Drive | `you@example.com` | `auth-gdrive.sh` consent |
-| rclone remote name (`GB_REMOTE`) | `gdrive` | `config.env` |
-| Drive folder of the repository (`GB_FOLDER`) | `GrokBox/restic` | `config.env` |
-| restic host name (`BACKUP_HOST`) | `grokbox` | `config.env`; `restore.sh --host` |
-| time zone (`TZ`) | `UTC` | `config.env` |
-| OAuth client: Google Cloud project + client name | `my-project / grokbox-desktop` | `docs/google-cloud-setup.md` |
-| OAuth client JSON file (**secret**) | stored as `<where you keep it>` | `secrets/gdrive-oauth-client.json` |
-| restic password (**secret**) | stored as `<where you keep it>` | box secret `RESTIC_BACKUP_PASSWORD` |
-| repo URL of Grok Box | `https://github.com/<you>/grokbox` | step 3.1 |
+| Google account that owns the Drive | Doruk's personal Google account | For `auth-gdrive.sh` consent, do not select his 0G work account. |
+| rclone remote name (`GB_REMOTE`) | `gdrive2` | `config.env` |
+| Drive folder of the repository (`GB_FOLDER`) | `GrokBot-Backup-v2/restic` | `config.env` |
+| restic host name (`BACKUP_HOST`) | `grokbot-box` | `config.env`, `restore.sh --host` |
+| time zone (`TZ`) | `Europe/Istanbul` | `config.env` |
+| Google Drive OAuth client | Google Cloud project `grok-bot-512613`, Desktop app client `rclone-grokbot` | `docs/google-cloud-setup.md` |
+| OAuth client JSON file (**secret**) | `gdrive-oauth-client.json` in Doruk's 1Password item "Grok Bot" | `secrets/gdrive-oauth-client.json` |
+| restic password (**secret**) | Doruk's 1Password item "Grok Bot", field "restic yedek şifresi" | box secret `RESTIC_BACKUP_PASSWORD` |
+| repo URL of Grok Box | `https://github.com/dorukardahan/grokbox` | step 3.1 |
+| live install directory | `/workspace/backup-system` | run commands here on this box |
 
 Lost the host name? `./restore.sh --any-host list` shows every host in the repository.
 Check a restored login without changing anything: `./auth-gdrive.sh --test`.
