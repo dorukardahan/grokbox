@@ -45,6 +45,7 @@ export RESTIC_PASSWORD_FILE="$PASSF"
 BACKUP_ROOTS=("$SRC")
 BACKUP_HOST=testhost
 RESTORE_BASE="$TMP/restore"
+MIN_FREE_DISK_MB=1
 CFG
 export GB_CONFIG="$TMP/config.env"
 rs() { "$BIN/restic" -r "$REPO" --password-file "$PASSF" "$@"; }
@@ -66,7 +67,7 @@ EOF
 cat > "$FB/restic" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
-  snapshots) printf '[{"hostname":"testhost","id":"deadbeefdeadbeef"}]' ;;
+  snapshots) printf '[{"hostname":"testhost","id":"deadbeefdeadbeef","time":"2026-01-01T00:00:00Z","tags":["auto"]}]' ;;
   restore) t=""; prev=""
            for a in "$@"; do [[ "$prev" == "--target" ]] && t="$a"; prev="$a"; done
            mkdir -p -- "$t"; echo partial > "$t/partial.txt"; exit 1 ;;
@@ -643,6 +644,7 @@ step "restore.sh --help, exit codes, private temp, backup.lock"
 rc=0; GB_CONFIG=/nonexistent/config "$REPO_DIR/restore.sh" --help >"$TMP/h.out" 2>&1 || rc=$?
 check "--help works with no config at all (before lib.sh/need_creds), exit 0" test "$rc" = 0
 check "--help documents exit codes" grep -q 'Exit codes' "$TMP/h.out"
+check "--help documents the disk check" grep -qE '^  6 .*MIN_FREE_DISK_MB' "$TMP/h.out"
 check "--help output has no code lines" not grep -q 'lib.sh' "$TMP/h.out"
 rc=0; "$REPO_DIR/restore.sh" >"$TMP/h.out" 2>&1 || rc=$?
 check "no arguments -> usage, exit 0" test "$rc" = 0
@@ -660,8 +662,16 @@ rc=0; TMPDIR="$RTMPDIR" "$REPO_DIR/restore.sh" --any-host >"$TMP/h.out" 2>&1 || 
 check "--any-host without a command -> usage, exit 0" test "$rc" = 0
 rc=0; TMPDIR="$RTMPDIR" "$REPO_DIR/restore.sh" list >"$TMP/r.out" 2>&1 || rc=$?
 check "list works (exit 0, shows the host)" test "$rc" = 0 -a "$(grep -c testhost "$TMP/r.out")" -gt 0
+# Older releases could leave auto on an incomplete snapshot. Distinguish all three trees.
+echo quick > "$SRC/docs/quick.txt"
+rs backup --host testhost --tag quick "$SRC" >/dev/null
+mv "$SRC/docs/quick.txt" "$SRC/docs/partial.txt"
+rs backup --host testhost --tag auto,incomplete "$SRC" >/dev/null
+read -r quick_id quick_time < <(rs snapshots --tag quick --json | python3 -c 'import json,sys; s=json.load(sys.stdin)[0]; print(s["id"], s["time"])')
 rc=0; TMPDIR="$RTMPDIR" "$REPO_DIR/restore.sh" ls latest "$SRC/docs" >"$TMP/r.out" 2>&1 || rc=$?
 check "ls works (exit 0)" test "$rc" = 0 -a "$(grep -c file0.txt "$TMP/r.out")" -gt 0
+check "ls latest skips auto,incomplete and browses the newer complete quick snapshot" grep -q 'quick.txt' "$TMP/r.out"
+check "ls shows the selected id, time and tags" grep -qF "$quick_id $quick_time tags: quick" "$TMP/r.out"
 check "no shared restore-hosts.json.tmp left in state" not test -e "$TMP/state/restore-hosts.json.tmp"
 check "private temp dir cleaned up (trap)" test -z "$(ls -A "$RTMPDIR")"
 { cat "$TMP/config.env"; echo 'BACKUP_HOST=other-host'; } > "$TMP/config-host.env"
@@ -672,6 +682,24 @@ rc=0; TMPDIR="$RTMPDIR" GB_CONFIG="$TMP/config-bad.env" "$REPO_DIR/restore.sh" l
 check "unreachable repo -> exit 7" test "$rc" = 7
 rc=0; TMPDIR="$RTMPDIR" GB_CONFIG="$TMP/config-host.env" "$REPO_DIR/restore.sh" --any-host list >"$TMP/r.out" 2>&1 || rc=$?
 check "--any-host list skips the host check (exit 0)" test "$rc" = 0
+mv "$SRC/docs/partial.txt" "$SRC/docs/other.txt"
+rs backup --host other --tag auto "$SRC" >/dev/null
+mv "$SRC/docs/other.txt" "$SRC/docs/unfinished.txt"
+rs backup --host unfinished --tag incomplete "$SRC" >/dev/null
+mv "$SRC/docs/unfinished.txt" "$SRC/docs/quick.txt"
+rc=0; TMPDIR="$RTMPDIR" "$REPO_DIR/restore.sh" --any-host ls latest "$SRC/docs" >"$TMP/r.out" 2>&1 || rc=$?
+check "--any-host picks the newest complete snapshot across hosts" test "$rc" = 0 -a "$(grep -c other.txt "$TMP/r.out")" -gt 0
+rc=0; TMPDIR="$RTMPDIR" "$REPO_DIR/restore.sh" --host unfinished ls >"$TMP/r.out" 2>&1 || rc=$?
+check "ls defaults to latest and fails clearly for an incomplete-only host" test "$rc" = 4 -a "$(grep -c 'no complete snapshot.*unfinished' "$TMP/r.out")" -gt 0
+rc=0; TMPDIR="$RTMPDIR" "$REPO_DIR/restore.sh" --host unfinished latest >"$TMP/r.out" 2>&1 || rc=$?
+check "latest refuses to restore an incomplete-only host" test "$rc" = 4 -a "$(grep -c 'no complete snapshot.*unfinished' "$TMP/r.out")" -gt 0
+{ cat "$TMP/config.env"; echo 'MIN_FREE_DISK_MB=999999999999'; } > "$TMP/low.env"
+rc=0; TMPDIR="$RTMPDIR" GB_CONFIG="$TMP/low.env" "$REPO_DIR/restore.sh" --host other ls latest "$SRC/docs" >"$TMP/r.out" 2>&1 || rc=$?
+check "ls honors --host even with low free space" test "$rc" = 0 -a "$(grep -c other.txt "$TMP/r.out")" -gt 0
+rc=0; TMPDIR="$RTMPDIR" GB_CONFIG="$TMP/low.env" "$REPO_DIR/restore.sh" latest >"$TMP/r.out" 2>&1 || rc=$?
+check "low free space -> exit 6" test "$rc" = 6
+check "disk error names the restore filesystem and both amounts" grep -q "low disk space at $TMP/restore: [0-9]* MiB available, 999999999999 MiB required" "$TMP/r.out"
+check "refused restores wrote nothing" test -z "$(ls -A "$TMP/restore")"
 # a restore dir that already exists gets its own exit code (5), before any restic work
 # (the dir names are pre-created in UTC: lib.sh forces TZ=$TZ, which is UTC in this config)
 for s in 0 1 2 3 4 5 6 7 8; do mkdir -p "$TMP/restore/restore-$(TZ=UTC date -d "@$(( $(date +%s) + s ))" +%Y%m%d-%H%M%S)-futurex"; done
@@ -698,9 +726,16 @@ kill "$LPID" 2>/dev/null || true; wait "$LPID" 2>/dev/null || true
 sleep 1
 rc=0; TMPDIR="$RTMPDIR" "$REPO_DIR/restore.sh" latest "$SRC/docs" >"$TMP/r.out" 2>&1 || rc=$?
 check "restore with a free lock -> exit 0" test "$rc" = 0
+check "restore shows the selected id, time and tags" grep -qF "$quick_id $quick_time tags: quick" "$TMP/r.out"
 RD="$(find "$TMP/restore" -maxdepth 1 -name 'restore-*' ! -name '*futurex' | head -1)"
 check "files really restored into the restore dir" test -f "$RD$SRC/docs/file0.txt"
+check "latest restores the newest complete tree for BACKUP_HOST" test -f "$RD$SRC/docs/quick.txt"
 check "lock-holder records the restore run" grep -q ' restore$' "$TMP/state/lock-holder"
+partial_id=$(rs snapshots --host testhost --tag incomplete --json | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["id"])')
+rc=0; TMPDIR="$RTMPDIR" "$REPO_DIR/restore.sh" ls "$partial_id" "$SRC/docs" >"$TMP/r.out" 2>&1 || rc=$?
+check "ls accepts an explicit incomplete id" test "$rc" = 0 -a "$(grep -c partial.txt "$TMP/r.out")" -gt 0
+rc=0; TMPDIR="$RTMPDIR" "$REPO_DIR/restore.sh" "$partial_id" "$SRC/docs" >"$TMP/r.out" 2>&1 || rc=$?
+check "an explicit id can still restore an incomplete snapshot" test "$rc" = 0 -a -f "$TMP/restore"/restore-*-"$partial_id$SRC/docs/partial.txt"
 rm -f "$TMP/state/ALERT"
 rc=0; TMPDIR="$RTMPDIR" "$REPO_DIR/restore.sh" nosuchsnap >"$TMP/r.out" 2>&1 || rc=$?
 check "restic restore failure -> exit 9 (own code, distinct from usage/exists)" test "$rc" = 9

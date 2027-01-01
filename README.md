@@ -127,8 +127,9 @@ It sends each reminder once per outage, even across restarts. If several reminde
   also accepts `--baseline` but needs `--no-forget` to skip retention.
   The latch `state/GUARD_TRIPPED` keeps the first trip time and blocks forget/prune until a successful hourly backup.
 - **Free disk space** must meet `MIN_FREE_DISK_MB` (4096 MiB by default) on each filesystem used for state, staging
-  and restic cache before backup, or state and `RESTORE_BASE` before a test restore. Low space stops the job before
-  restic runs. Backup exits 8 and test restore records a failure and exits 6. Set the floor to 0 to disable this check.
+  and restic cache before backup, and on `RESTORE_BASE` before a restore. Test restores also check state.
+  Low space stops the job before restic runs. Backup exits 8, restores exit 6 and test restores record a failure.
+  Set the floor to 0 to disable this check.
 - **Incomplete snapshots**: snapshots start tagged `incomplete` and gain `auto`/`quick` only on completion. Incomplete runs alert and exit 6 without updating the good baseline; their snapshots are excluded from complete-snapshot retention and kept separately for 7 days. Repeated identical unreadable regular-file permission errors complete with warnings in the log; new error sets alert again.
 - **SQLite staging failures** (failed/timed-out copy): alert; databases without a fresh copy are backed up live instead of being excluded, and forget is skipped for that run.
 - **Uptime + hydration guards**: no backup in the first 15 minutes after boot, or while the platform's hydration log says files are still being copied in.
@@ -192,6 +193,9 @@ cd /workspace/grokbox
 ./restore.sh <id> --missing-only /workspace/project   # copy back ONLY files that are missing live (asks first; never overwrites)
 ./restore.sh --any-host list               # config.env lost / host renamed: all hosts (also --host NAME)
 ```
+For both `ls` and restore, `latest` shows the id, time and tags of the newest complete snapshot
+(`auto` or `quick` without `incomplete`) for the selected host(s). If none exists, it exits 4.
+You can still name an incomplete snapshot by id.
 If `BACKUP_HOST` has no snapshots at all, `restore.sh` stops with an error that lists the hosts that do.
 A real restore takes `state/backup.lock` (waits up to `RESTORE_LOCK_WAIT`); `list`/`ls` are read-only and skip it.
 `restore.sh --help` documents all exit codes.

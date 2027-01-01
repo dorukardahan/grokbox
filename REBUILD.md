@@ -30,8 +30,9 @@ used your own client) and **access to your Google account**.
 2. Put the password back: set the box secret `RESTIC_BACKUP_PASSWORD` and run `./install.sh` (creates `secrets/restic-pass`).
 3. Put the client JSON at `secrets/gdrive-oauth-client.json` and run `./auth-gdrive.sh` (a different client cannot see the old folder:
    `drive.file` scope; with rclone's default client use `--rclone-default-client`). Check: `./auth-gdrive.sh --test`, then `./restore.sh list` (it stops with an error listing the hosts if `BACKUP_HOST` has no snapshots).
-4. Restore everything into a scratch dir and move it into place:
-   `./restore.sh latest` -> `/workspace/restore-<date>-latest/` (contains `/workspace/...` and `/home/box/...`).
+4. Allow enough free space for the whole restore. `MIN_FREE_DISK_MB` only sets a minimum.
+   Run `./restore.sh latest` to restore the newest complete snapshot into `/workspace/restore-<date>-latest/`
+   (contains `/workspace/...` and `/home/box/...`). Check the printed id, time and tags before moving files.
    Do not blanket-copy over the box. First `./restore.sh latest --missing-only` (it asks first): it only fills in files that do not exist yet.
    Then handle every file that exists in both places one by one: compare it with the restored copy, move the current file aside
    (e.g. `mv <path> <path>.old`), and only then copy the restored one into place. Consistent SQLite copies are under

@@ -173,7 +173,7 @@ You do not need to rewrite snapshots just to restore files from another host nam
 ./restore.sh --host <old-host> list
 ./restore.sh --host <old-host> ls latest /workspace
 ./restore.sh --host <old-host> latest /workspace/project
-./restore.sh --any-host latest              # newest snapshot across all hosts
+./restore.sh --any-host latest              # newest complete snapshot across all hosts
 ```
 
 ### Step 3: Fix `BACKUP_HOST` in `config.env`
